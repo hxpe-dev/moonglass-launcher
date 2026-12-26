@@ -3,6 +3,8 @@
 //! Rules:
 //! * one entry per `.m3u` playlist; the discs it lists are hidden;
 //! * a `.cue` sheet hides the `.bin` files it references;
+//! * a playlist or sheet the profile does not accept hides nothing: it has
+//!   no entry of its own to stand for the files;
 //! * folder-based games are found by the profile's marker, a path relative
 //!   to the game folder (`PS3_GAME/USRDIR/EBOOT.BIN` for RPCS3). The folder
 //!   becomes the entry and is not searched further.
@@ -142,7 +144,7 @@ pub fn scan(dir: &RomDirectory, normalize: Normalizer<'_>) -> Result<Vec<Scanned
             continue;
         }
         let Some(ext) = ext_lower(path) else { continue };
-        if ext == "m3u" || ext == "cue" {
+        if (ext == "m3u" || ext == "cue") && dir.extensions.contains(&ext) {
             for f in referenced_files(path, &ext) {
                 hidden.insert(normalize(&f));
             }
@@ -261,6 +263,30 @@ mod tests {
         assert_eq!(g.rom_directory_id.as_deref(), Some("d1"));
         assert!(g.id.as_str().starts_with("rom:"));
         assert_eq!(PathBuf::from(g.launch_target.unwrap()), r.join("Spyro.chd"));
+    }
+
+    #[test]
+    fn sheets_the_profile_does_not_accept_hide_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        touch(&r.join("RE4.m3u"), "RE4 (Disc 1).rvz\nRE4 (Disc 2).rvz\n");
+        touch(&r.join("RE4 (Disc 1).rvz"), "");
+        touch(&r.join("RE4 (Disc 2).rvz"), "");
+        touch(&r.join("Ico.cue"), "FILE \"Ico.bin\" BINARY\n");
+        touch(&r.join("Ico.bin"), "");
+        let dir = |extensions: &str| RomDirectory {
+            id: "d4".into(),
+            path: r.to_path_buf(),
+            platform: "X".into(),
+            recursive: true,
+            extensions: parse_extensions(extensions),
+            folder_marker: None,
+        };
+        assert_eq!(
+            titles(&dir(".rvz,.bin")),
+            ["Ico", "RE4 (Disc 1)", "RE4 (Disc 2)"]
+        );
+        assert_eq!(titles(&dir(".rvz,.bin,.m3u,.cue")), ["Ico", "RE4"]);
     }
 
     #[test]

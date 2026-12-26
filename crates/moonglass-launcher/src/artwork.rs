@@ -83,6 +83,21 @@ fn has_placeholder(g: &Game) -> bool {
         .is_some_and(|p| is_placeholder_cover(Path::new(p)) && Path::new(p).is_file())
 }
 
+/// The real artwork a game has now: nothing when its cover is missing or
+/// the placeholder. A hero that only repeats the cover (the game has no
+/// hero art) is left out.
+fn current_art(g: &Game) -> FoundArt {
+    let file = |p: &Option<String>| p.as_ref().map(PathBuf::from).filter(|p| p.is_file());
+    let Some(cover) = file(&g.cover_path).filter(|p| !is_placeholder_cover(p)) else {
+        return FoundArt::default();
+    };
+    FoundArt {
+        hero: file(&g.hero_path).filter(|h| *h != cover),
+        logo: file(&g.logo_path),
+        cover: Some(cover),
+    }
+}
+
 fn needs_art(g: &Game) -> bool {
     g.is_installed
         && !g.artwork_locked
@@ -241,6 +256,9 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
         if found.cover.is_none() && has_placeholder(g) && !force {
             continue;
         }
+        // What was not found this time (no network, a source that is down)
+        // keeps the artwork it has.
+        found.fill_from(current_art(g));
 
         let title = g.title.clone();
         let out = dir.clone();
@@ -367,7 +385,9 @@ pub async fn set_override(
             .hero_path
             .clone()
             .map(PathBuf::from)
-            .filter(|p| p.is_file()),
+            // Without hero art the hero is the cover: the old one must not
+            // stay behind the new.
+            .filter(|p| p.is_file() && game.cover_path.as_deref().map(Path::new) != Some(p)),
         logo: game
             .logo_path
             .clone()
@@ -379,4 +399,92 @@ pub async fn set_override(
         tokio::task::spawn_blocking(move || ingest(&found, &title, &dir, IngestConfig::default()))
             .await??;
     store(db, &game.id, &art, true).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A library with one added program, which no artwork source knows
+    /// without a SteamGridDB key: every lookup finds nothing.
+    async fn library() -> (tempfile::TempDir, Db, GameId) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::open(&tmp.path().join("moonglass.db")).await.unwrap();
+        let id = db
+            .add_executable("c:/g.exe", "C:/g.exe", "G", 1)
+            .await
+            .unwrap();
+        (tmp, db, id)
+    }
+
+    /// An image file, different for each name.
+    fn picture(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(format!("{name}.png"));
+        moonglass_art::placeholder::write(name, 300, 450, &path).unwrap();
+        path
+    }
+
+    async fn game(db: &Db, id: &GameId) -> Game {
+        db.game(id).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_finds_nothing_keeps_the_artwork() {
+        let (tmp, db, id) = library().await;
+        let found = FoundArt {
+            cover: Some(picture(tmp.path(), "cover")),
+            hero: Some(picture(tmp.path(), "hero")),
+            logo: Some(picture(tmp.path(), "logo")),
+        };
+        let dir = tmp.path().join("art").join(cache_folder_name(id.as_str()));
+        let art = ingest(&found, "G", &dir, IngestConfig::default()).unwrap();
+        store(&db, &id, &art, false).await.unwrap();
+        let before = game(&db, &id).await;
+        let cover = std::fs::read(&art.cover_path).unwrap();
+        let hero = std::fs::read(&art.hero_path).unwrap();
+
+        let summary = refresh(&db, tmp.path(), true).await.unwrap();
+        assert_eq!((summary.placeholders, summary.failed), (0, 0));
+        let after = game(&db, &id).await;
+        assert_eq!(after.cover_path, before.cover_path);
+        assert_eq!(after.hero_path, before.hero_path);
+        assert_eq!(after.logo_path, before.logo_path);
+        assert_eq!(std::fs::read(&art.cover_path).unwrap(), cover);
+        assert_eq!(std::fs::read(&art.hero_path).unwrap(), hero);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_image_replaces_a_background_made_from_the_old_cover() {
+        let (tmp, db, id) = library().await;
+        // Starts with the placeholder, which is its own background.
+        refresh(&db, tmp.path(), false).await.unwrap();
+        for name in ["first", "second"] {
+            let g = game(&db, &id).await;
+            set_override(&db, tmp.path(), &g, &picture(tmp.path(), name))
+                .await
+                .unwrap();
+            let g = game(&db, &id).await;
+            assert!(!has_placeholder(&g));
+            assert_eq!(g.hero_path, g.cover_path, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chosen_image_keeps_real_hero_art() {
+        let (tmp, db, id) = library().await;
+        let found = FoundArt {
+            cover: Some(picture(tmp.path(), "cover")),
+            hero: Some(picture(tmp.path(), "hero")),
+            logo: None,
+        };
+        let dir = tmp.path().join("art").join(cache_folder_name(id.as_str()));
+        let art = ingest(&found, "G", &dir, IngestConfig::default()).unwrap();
+        store(&db, &id, &art, false).await.unwrap();
+        let g = game(&db, &id).await;
+        set_override(&db, tmp.path(), &g, &picture(tmp.path(), "mine"))
+            .await
+            .unwrap();
+        let g = game(&db, &id).await;
+        assert_ne!(g.hero_path, g.cover_path);
+    }
 }

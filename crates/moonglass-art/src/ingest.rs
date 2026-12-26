@@ -286,7 +286,11 @@ pub fn ingest(
         Some(src) => {
             let img = fit_height(open(src)?, cfg.cover_max_height);
             let path = out_dir.join("cover.jpg");
-            save_jpeg(&img, &path, 90)?;
+            // Artwork that is kept is ingested from its own files: saving
+            // it again would lose a little quality each time.
+            if src != &path {
+                save_jpeg(&img, &path, 90)?;
+            }
             (img, path, false)
         }
         None => {
@@ -302,7 +306,9 @@ pub fn ingest(
         Some(src) => {
             let img = open(src)?;
             let path = out_dir.join("hero.jpg");
-            save_jpeg(&img, &path, 90)?;
+            if src != &path {
+                save_jpeg(&img, &path, 90)?;
+            }
             (img, path)
         }
         None => (cover_img.clone(), cover_path.clone()),

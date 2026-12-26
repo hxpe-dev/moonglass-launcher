@@ -131,7 +131,7 @@ pub fn recovery_note(opened: &moonglass_db::Opened) -> Option<String> {
     match opened {
         moonglass_db::Opened::Healthy => None,
         moonglass_db::Opened::Restored { .. } => Some(
-            "Your library file was damaged, so its last good copy was restored. Changes since the last start are lost."
+            "Your library file was damaged or missing, so its last good copy was restored. Changes since the last start are lost."
                 .into(),
         ),
         moonglass_db::Opened::Fresh { .. } => Some(

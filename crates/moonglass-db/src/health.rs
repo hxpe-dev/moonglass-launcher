@@ -5,7 +5,9 @@
 //! `moonglass.backup.db` next to it, so there is always a last good copy.
 //! A damaged file (and its `-wal` / `-shm`) is moved aside, never deleted,
 //! and the backup takes its place; with no usable backup, Moonglass starts
-//! from an empty library and the next scan finds the games again.
+//! from an empty library and the next scan finds the games again. A file
+//! that is missing or empty while a backup exists was lost, and is treated
+//! the same way: opening it as a new library would replace the backup.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,8 +18,9 @@ use crate::{Db, DbError, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
     Healthy,
-    /// The file was damaged; the last good copy was put back. Changes made
-    /// since the previous start are lost.
+    /// The file was damaged or lost; the last good copy was put back.
+    /// Changes made since the previous start are lost. `damaged` is where
+    /// the file was moved (nothing is there if it was missing).
     Restored {
         damaged: PathBuf,
         problems: Vec<String>,
@@ -77,7 +80,12 @@ impl Db {
     /// Opens the library, checking it first and recovering from damage
     /// (see the module docs). Errors other than damage are returned as is.
     pub async fn open_checked(path: &Path) -> Result<(Db, Opened)> {
-        let problems = match open_sound(path).await {
+        let opened = if is_lost(path) {
+            Err(Fail::Damage(vec!["the file is missing or empty".into()]))
+        } else {
+            open_sound(path).await
+        };
+        let problems = match opened {
             Ok(db) => {
                 if let Err(e) = keep_backup(&db, path).await {
                     tracing::warn!(error = %e, "library backup not made");
@@ -111,6 +119,13 @@ impl Db {
     }
 }
 
+/// Whether the library is missing or empty although a backup shows there
+/// was one.
+fn is_lost(path: &Path) -> bool {
+    let has_data = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() > 0);
+    !has_data(path) && has_data(&backup_path(path))
+}
+
 /// Connects, checks the file, then migrates. Closes the connection again
 /// when the file is damaged, so it can be moved.
 async fn open_sound(path: &Path) -> std::result::Result<Db, Fail> {
@@ -120,6 +135,7 @@ async fn open_sound(path: &Path) -> std::result::Result<Db, Fail> {
         if !problems.is_empty() {
             return Err(Fail::Damage(problems));
         }
+        db.use_wal().await?;
         crate::migrate(&db.pool).await.map_err(Fail::from)?;
         // A log left by a process that did not close the library (killed,
         // crashed) goes into the file now rather than growing further.
@@ -257,6 +273,74 @@ mod tests {
         assert_eq!(db.setting::<bool>("kept").await.unwrap(), Some(true));
         assert!(db.integrity_problems().await.unwrap().is_empty());
         db.close().await;
+    }
+
+    /// A library whose backup holds "kept", changed on disk by `break_it`,
+    /// comes back from the backup and leaves the backup intact.
+    async fn assert_restored(case: &str, break_it: impl Fn(&Path)) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("moonglass.db");
+        let db = library(&path).await;
+        db.set_setting("kept", &true).await.unwrap();
+        db.close().await;
+        library(&path).await.close().await;
+
+        break_it(&path);
+        let (db, opened) = Db::open_checked(&path)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert!(
+            matches!(opened, Opened::Restored { .. }),
+            "{case}: {opened:?}"
+        );
+        assert_eq!(
+            db.setting::<bool>("kept").await.unwrap(),
+            Some(true),
+            "{case}"
+        );
+        db.close().await;
+        // The next start finds a sound library, and backs that up.
+        library(&path).await.close().await;
+        let backup = Db::open(&backup_path(&path)).await.unwrap();
+        assert_eq!(
+            backup.setting::<bool>("kept").await.unwrap(),
+            Some(true),
+            "{case}: backup"
+        );
+        backup.close().await;
+    }
+
+    #[tokio::test]
+    async fn truncated_library_is_restored() {
+        for percent in [5, 50, 97] {
+            assert_restored(&format!("cut to {percent}%"), |p| {
+                let bytes = std::fs::read(p).unwrap();
+                std::fs::write(p, &bytes[..bytes.len() * percent / 100]).unwrap();
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn overwritten_library_is_restored() {
+        assert_restored("not a database", |p| {
+            std::fs::write(p, vec![0x55u8; 20_000]).unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn lost_library_is_restored() {
+        assert_restored("empty", |p| std::fs::write(p, b"").unwrap()).await;
+        assert_restored("missing", |p| std::fs::remove_file(p).unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn empty_file_without_a_backup_is_a_new_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("moonglass.db");
+        std::fs::write(&path, b"").unwrap();
+        library(&path).await.close().await;
     }
 
     #[tokio::test]

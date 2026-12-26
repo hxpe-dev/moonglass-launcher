@@ -84,7 +84,7 @@ Added in revision 1.9: Battle.net and Microsoft Store games (Windows), sources 4
 7. **Emulated ROMs**
    * The user registers ROM directories. Each directory is bound to one emulator profile and one platform label (for example "GameCube"). This removes ambiguity when several emulators accept the same extension, such as `.iso`.
    * Emulator profiles hold an executable path, an argument template, and accepted extensions. Presets ship for RetroArch, Dolphin, PCSX2, RPCS3, Ryujinx, and the yuzu family (Eden, Citron); any emulator with a command-line interface can be added. On Linux an emulator installed as a Flatpak is supported by setting the executable to `flatpak` and starting the template with `run <app-id>`; presets detect this automatically: a preset whose Flatpak is installed says so in the list, and choosing it creates the profile with `flatpak run <app-id>` without asking for a program.
-   * Scanning rules: one entry per `.m3u` playlist when present (its discs are hidden); `.cue` hides its `.bin` files; folder-based games are matched by a marker file defined in the profile (for example `EBOOT.BIN` for RPCS3); Switch updates and add-on content (`.nsp` files whose title ID does not end in `000`, or tagged `[UPD]` / `[DLC]`) are not games and are left out. A title is the file name without the tags at its end ("Hades [0100535012974000][v0]" is "Hades"); disc numbers are kept.
+   * Scanning rules: one entry per `.m3u` playlist when present (its discs are hidden); `.cue` hides its `.bin` files; a playlist or sheet whose type the profile does not accept hides nothing; folder-based games are matched by a marker file defined in the profile (for example `EBOOT.BIN` for RPCS3); Switch updates and add-on content (`.nsp` files whose title ID does not end in `000`, or tagged `[UPD]` / `[DLC]`) are not games and are left out. A title is the file name without the tags at its end ("Hades [0100535012974000][v0]" is "Hades"); disc numbers are kept.
 
 ### Launch Template Syntax
 
@@ -262,7 +262,7 @@ Moonglass is single-instance. A second launch brings the existing window forward
 
 ### 5.2 Artwork Pipeline
 
-Sources are tried in this order. The first hit wins per asset type (cover, hero, logo).
+Sources are tried in this order. The first hit wins per asset type (cover, hero, logo). An asset no source provides this time (when offline, for example) keeps the real artwork the game already has.
 
 1. **User override.** Chosen through `[Y] → Change Artwork`. Overrides are flagged and never replaced by a rescan.
 2. **Steam's local library cache** (Steam games only). Steam already stores cover, hero, and logo images on disk; using them needs no network and no API key.
@@ -504,7 +504,7 @@ The library is one SQLite file in write-ahead-log (WAL) mode. On 17 November 202
 * **A clean close.** The carousel closes the library when it quits (waiting up to 3 seconds), and every debug command does when it finishes, so SQLite copies the log into the file and deletes it. A process that is killed leaves its log behind; the next start folds it in at once (`PRAGMA wal_checkpoint(TRUNCATE)`).
 * **A check on every start.** `PRAGMA integrity_check` runs before migrations touch the file (a few milliseconds for a library this size).
 * **A last good copy.** After a clean check, the library is copied to `moonglass.backup.db` next to it (`VACUUM INTO`, a consistent copy, then a rename over the previous backup).
-* **Recovery.** A damaged file, with its `-wal` and `-shm`, is moved to `moonglass.damaged-<unix time>.db` (never deleted) and the backup takes its place; if there is no usable backup, an empty library is created and the next scan finds the store games again. Either way the carousel opens with a message saying what happened, and the log records SQLite's findings.
+* **Recovery.** A damaged file, with its `-wal` and `-shm`, is moved to `moonglass.damaged-<unix time>.db` (never deleted) and the backup takes its place; if there is no usable backup, an empty library is created and the next scan finds the store games again. Either way the carousel opens with a message saying what happened, and the log records SQLite's findings. A library file that is missing or empty while a backup exists is recovered the same way.
 
 ## 7. Performance Targets
 

@@ -14,7 +14,7 @@ use moonglass_scan::roms::{parse_extensions, RomDirectory};
 use moonglass_scan::ScannedGame;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use thiserror::Error;
 
@@ -170,11 +170,16 @@ impl Db {
     /// from damage.
     pub async fn open(path: &Path) -> Result<Self> {
         let db = Self::connect_file(path).await?;
+        db.use_wal().await?;
         migrate(&db.pool).await?;
         Ok(db)
     }
 
-    /// Connects without migrating, so the file can be checked first.
+    /// Connects without reading the file, so it can be checked first and
+    /// closed again if it is damaged. Follow with [`Db::use_wal`]: as a
+    /// connect option it would read the file while connecting, and when
+    /// that fails SQLite keeps the file open, which on Windows stops a
+    /// damaged library from being moved aside.
     ///
     /// One connection per process: every read and write goes through it,
     /// one at a time. The library is small, and two connections of one
@@ -185,13 +190,21 @@ impl Db {
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
-            .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal);
+            .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(opts)
             .await?;
         Ok(Self { pool })
+    }
+
+    /// Write-ahead-log mode. The file remembers it, so a connection the
+    /// pool opens later has it too.
+    pub(crate) async fn use_wal(&self) -> Result<()> {
+        sqlx::query("PRAGMA journal_mode = WAL")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// A private in-memory database, for tests and tools.
