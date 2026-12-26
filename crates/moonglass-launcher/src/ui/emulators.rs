@@ -161,6 +161,7 @@ fn preset_menu() -> Menu {
             })
             .collect(),
         selected: 0,
+        scroll: Default::default(),
         armed: false,
         emulator: None,
         steam_accounts: false,
@@ -201,6 +202,7 @@ fn emulator_menu(info: &EmulatorInfo) -> Menu {
         note: Some("{rom} in the arguments is replaced by the game's file.".into()),
         rows,
         selected: 0,
+        scroll: Default::default(),
         armed: false,
         emulator: Some(e.id.clone()),
         steam_accounts: false,
@@ -244,6 +246,7 @@ impl LauncherView {
         match self.emulator(&id).map(emulator_menu) {
             Some(mut fresh) => {
                 fresh.selected = at.min(fresh.rows.len() - 1);
+                fresh.scroll = m.scroll.clone();
                 // Same kind of modal: replaced in place, no animation.
                 self.modal = Modal::Menu(fresh);
             }

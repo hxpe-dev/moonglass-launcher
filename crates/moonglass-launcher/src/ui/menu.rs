@@ -6,8 +6,14 @@
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, SharedString};
 
 use super::gamepad::NavAction;
+use super::icons::{icon, Icon};
+use super::scroll::ListScroll;
 use super::theme::{black, keycap, on, selected, white};
 use super::LauncherView;
+
+/// Rows shown at once: as many as fit under a title and a two-line note
+/// (sizes follow the window's height, so it is the same in any window).
+const SHOWN_ROWS: usize = 11;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
@@ -63,6 +69,8 @@ pub struct Menu {
     pub note: Option<String>,
     pub rows: Vec<MenuRow>,
     pub selected: usize,
+    /// Which rows are shown.
+    pub(super) scroll: ListScroll,
     /// The selected danger row was pressed once.
     pub armed: bool,
     /// The emulator profile these rows act on, if any.
@@ -84,6 +92,7 @@ impl Menu {
     /// Returns the action to run, if any.
     pub fn nav(&mut self, a: NavAction) -> Option<MenuAction> {
         let n = self.rows.len().max(1);
+        self.scroll.follow();
         match a {
             NavAction::Up => {
                 self.selected = (self.selected + n - 1) % n;
@@ -118,10 +127,25 @@ impl LauncherView {
         shown: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let start = m.scroll.first(m.selected, SHOWN_ROWS, m.rows.len());
+        let end = (start + SHOWN_ROWS).min(m.rows.len());
+        // Arrows where there are more rows, as in Settings.
+        let more = |arrow: Icon| {
+            div()
+                .h(px(16.0 * u))
+                .flex()
+                .justify_center()
+                .child(icon(arrow, 16.0 * u, white(0.45)))
+        };
         let mut list = div().flex().flex_col().gap(px(4.0 * u));
-        for (i, row) in m.rows.iter().enumerate() {
+        if start > 0 {
+            list = list.child(more(Icon::ChevronUp));
+        }
+        for (i, row) in m.rows.iter().enumerate().take(end).skip(start) {
             let sel = i == m.selected;
-            let lit = self.glide(("menu-row", i), on(sel));
+            // Keyed by the row's place on screen, so a scroll at an edge
+            // leaves the highlight where it is.
+            let lit = self.glide(("menu-row", i - start), on(sel));
             let label = if row.danger && sel && m.armed {
                 "Press again to confirm".to_string()
             } else {
@@ -139,6 +163,9 @@ impl LauncherView {
                     .on_click(cx.listener(move |this, _, _, cx| this.menu_click(i, cx)))
                     .child(SharedString::from(label)),
             );
+        }
+        if end < m.rows.len() {
+            list = list.child(more(Icon::ChevronDown));
         }
 
         let keyboard = self.input != super::InputMode::Gamepad;
@@ -170,6 +197,13 @@ impl LauncherView {
             .flex()
             .flex_col()
             .gap(px(14.0 * u))
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                let rows = this.wheel_rows(ev, cx);
+                if let super::Modal::Menu(m) = &mut this.modal {
+                    m.scroll.wheel(rows);
+                    cx.notify();
+                }
+            }))
             // Clicks inside the menu must not close it.
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
@@ -225,6 +259,7 @@ mod tests {
                 MenuRow::danger("Remove", MenuAction::RemoveEmulator),
             ],
             selected: 0,
+            scroll: ListScroll::default(),
             armed: false,
             emulator: Some("dolphin".into()),
             steam_accounts: false,

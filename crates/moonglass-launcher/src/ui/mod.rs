@@ -24,6 +24,7 @@ mod options;
 mod osk;
 pub mod prefs;
 mod quick;
+mod scroll;
 mod settings;
 mod setup;
 pub mod spring;
@@ -76,6 +77,8 @@ use theme::{hex_color, on};
 
 /// Mouse-wheel distance that moves the selection by one card.
 const WHEEL_STEP_PX: f32 = 60.0;
+/// Touchpad distance that scrolls a list by one row.
+const WHEEL_ROW_PX: f32 = 40.0;
 const CROSSFADE_SECS: f32 = 0.35;
 const PULSE_PERIOD_SECS: f32 = 3.2;
 /// The glow pulse is a slow opacity change; redrawing it at ~30 Hz is
@@ -929,6 +932,7 @@ impl LauncherView {
             ),
             rows,
             selected: 0,
+            scroll: Default::default(),
             armed: false,
             emulator: None,
             steam_accounts: false,
@@ -1708,6 +1712,7 @@ impl LauncherView {
             ),
             rows,
             selected,
+            scroll: Default::default(),
             armed: false,
             emulator: None,
             steam_accounts: true,
@@ -1904,6 +1909,20 @@ impl LauncherView {
             self.user_moved = true;
             cx.notify();
         }
+    }
+
+    /// How many rows the wheel scrolls a list: one per line it reports
+    /// (Windows sends 3 per notch by default). What a touchpad moves short
+    /// of a row counts toward the next.
+    fn wheel_rows(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) -> isize {
+        self.set_input(InputMode::Mouse, cx);
+        self.wheel_accum -= match ev.delta {
+            gpui::ScrollDelta::Lines(l) => l.y * WHEEL_ROW_PX,
+            gpui::ScrollDelta::Pixels(p) => f32::from(p.y),
+        };
+        let rows = (self.wheel_accum / WHEEL_ROW_PX).trunc();
+        self.wheel_accum -= rows * WHEEL_ROW_PX;
+        rows as isize
     }
 
     fn click_card(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2494,6 +2513,7 @@ impl LauncherView {
             ),
             rows,
             selected: 0,
+            scroll: Default::default(),
             armed: false,
             emulator: None,
             steam_accounts: false,
@@ -2545,6 +2565,7 @@ impl LauncherView {
             note: Some("Left out of the library. Choose one to list it again.".into()),
             rows,
             selected: 0,
+            scroll: Default::default(),
             armed: false,
             emulator: None,
             steam_accounts: false,

@@ -3,16 +3,14 @@
 //! glass panels over the blurred backdrop. Every change applies immediately
 //! and is saved.
 
-use std::cell::Cell;
-
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Hsla, SharedString};
 
-use super::browser::scroll_to_show;
 use super::gamepad::{Family, NavAction};
 use super::icons::{icon, Icon};
 use moonglass_core::Source;
 
 use super::prefs::{Choice, Prefs};
+use super::scroll::ListScroll;
 use super::theme::{black, crop_marks_out, keycap, label, mix, on, selected, white, INK};
 use super::LauncherView;
 
@@ -394,9 +392,8 @@ pub struct SettingsState {
     pub in_sections: bool,
     /// How many emulator profiles exist (rows of the Emulators section).
     emulators: usize,
-    /// The first item row shown. How many rows fit is known only when
-    /// drawing, so drawing moves it.
-    top: Cell<usize>,
+    /// Which item rows are shown.
+    scroll: ListScroll,
     /// The resolution row is shown only in fullscreen, where it applies.
     show_resolution: bool,
 }
@@ -441,7 +438,7 @@ impl SettingsState {
             item: 0,
             in_sections: true,
             emulators,
-            top: Cell::new(0),
+            scroll: ListScroll::default(),
             show_resolution: resolution_applies(prefs),
         }
     }
@@ -481,7 +478,7 @@ impl SettingsState {
     fn set_section(&mut self, s: usize) {
         self.section = s % SECTIONS.len();
         self.item = 0;
-        self.top.set(0);
+        self.scroll = ListScroll::default();
     }
 
     /// Changes a choice or toggle. Returns whether prefs changed.
@@ -553,6 +550,7 @@ impl SettingsState {
     }
 
     pub fn nav(&mut self, a: NavAction, prefs: &mut Prefs) -> SettingsCmd {
+        self.scroll.follow();
         let cmd = self.nav_inner(a, prefs);
         self.follow_prefs(prefs);
         cmd
@@ -794,11 +792,11 @@ impl LauncherView {
 
         let section = SECTIONS[st.section];
         // As many rows as fit between the heading and the footer. The
-        // list scrolls only when the selected row would leave them.
+        // list scrolls when the selected row would leave them, or with the
+        // wheel.
         let items = st.items();
         let fit = (((h - 420.0 * u) / (70.0 * u)).floor() as usize).max(3);
-        let start = scroll_to_show(st.top.get(), st.item, fit, items.len());
-        st.top.set(start);
+        let start = st.scroll.first(st.item, fit, items.len());
         let end = (start + fit).min(items.len());
         let more = |shown: bool| {
             div()
@@ -962,6 +960,13 @@ impl LauncherView {
             // A light scrim: the blur behind does most of the separation.
             .bg(black(0.30))
             .opacity(shown)
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                let rows = this.wheel_rows(ev, cx);
+                if let super::Screen::Settings(st) = &mut this.screen {
+                    st.scroll.wheel(rows);
+                    cx.notify();
+                }
+            }))
             .px(px(w * 0.08))
             .py(px(h * 0.07))
             .flex()

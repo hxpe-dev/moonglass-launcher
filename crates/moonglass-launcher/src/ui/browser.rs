@@ -10,6 +10,7 @@ use moonglass_core::GameId;
 
 use super::gamepad::NavAction;
 use super::icons::{icon, Icon};
+use super::scroll::scroll_to_show;
 use super::theme::{black, keycap, mix, on, selected, white, INK};
 use super::LauncherView;
 
@@ -105,22 +106,6 @@ pub struct Browser {
     pub top: usize,
     pub loading: bool,
     pub error: Option<String>,
-}
-
-/// The first row to show of a list of `len` rows, `shown` at a time, so
-/// that `selected` is on screen. The list keeps its place (`top`) while the
-/// selection is on screen; past an edge it scrolls just far enough to show
-/// the selection on that edge, as file explorers do.
-pub(super) fn scroll_to_show(top: usize, selected: usize, shown: usize, len: usize) -> usize {
-    let shown = shown.max(1);
-    let top = if selected < top {
-        selected
-    } else if selected >= top + shown {
-        selected + 1 - shown
-    } else {
-        top
-    };
-    top.min(len.saturating_sub(shown))
 }
 
 /// What the view should do after a browser action.
@@ -393,12 +378,9 @@ impl LauncherView {
             .items_center()
             .justify_center()
             .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
-                let dy = match ev.delta {
-                    gpui::ScrollDelta::Lines(l) => -l.y,
-                    gpui::ScrollDelta::Pixels(p) => -f32::from(p.y) / 40.0,
-                };
+                let rows = this.wheel_rows(ev, cx);
                 if let Some(b) = this.browser_mut() {
-                    b.wheel(dy.round() as isize);
+                    b.wheel(rows);
                     cx.notify();
                 }
             }))
