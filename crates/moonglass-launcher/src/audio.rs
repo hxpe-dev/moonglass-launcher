@@ -3,10 +3,11 @@
 //! waits. Without a sound device (or with one that cannot be opened) the
 //! commands are dropped and Moonglass stays silent.
 //!
-//! The interface sounds are synthesized at startup: short soft tones, so
-//! there are no sound files to ship. The music is the player's own: the
+//! The interface sounds are short recordings built into the program
+//! (`assets/sounds`), decoded at startup. The music is the player's own: the
 //! audio files of a folder chosen in Settings, shuffled.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -62,6 +63,39 @@ impl Sfx {
             Sfx::Error => 5,
             Sfx::Launch => 6,
         }
+    }
+
+    /// The sound's file (FLAC).
+    fn file(self) -> &'static [u8] {
+        macro_rules! sound {
+            ($name:literal) => {
+                include_bytes!(concat!("../assets/sounds/", $name, ".flac"))
+            };
+        }
+        match self {
+            Sfx::Move => sound!("move"),
+            Sfx::Filter => sound!("filter"),
+            Sfx::Key => sound!("key"),
+            Sfx::Confirm => sound!("confirm"),
+            Sfx::Back => sound!("back"),
+            Sfx::Toggle => sound!("toggle"),
+            Sfx::Open => sound!("open"),
+            Sfx::Close => sound!("close"),
+            Sfx::Launch => sound!("launch"),
+            Sfx::Error => sound!("error"),
+        }
+    }
+
+    fn decode(self) -> SamplesBuffer {
+        Decoder::new(Cursor::new(self.file()))
+            .expect("a built-in sound decodes")
+            .record()
+    }
+
+    /// Heard many times in a row: played at a slightly different pitch each
+    /// time, as repeated taps are never quite the same.
+    fn varies(self) -> bool {
+        matches!(self, Sfx::Move | Sfx::Filter | Sfx::Key)
     }
 }
 
@@ -241,6 +275,10 @@ const FADE: f32 = 0.12;
 /// The same for a pause from the button: about a fifth of a second.
 const FADE_PAUSE: f32 = 0.4;
 
+/// How far the pitch of a repeated sound strays, up or down (3%: half a
+/// semitone).
+const PITCH_SPREAD: f32 = 0.03;
+
 struct Engine {
     device: Option<MixerDeviceSink>,
     device_failed_at: Option<Instant>,
@@ -284,7 +322,7 @@ impl Engine {
         Self {
             device: None,
             device_failed_at: None,
-            sounds: Sfx::ALL.iter().map(|&s| (s, synth::render(s))).collect(),
+            sounds: Sfx::ALL.iter().map(|&s| (s, s.decode())).collect(),
             sfx_volume: 0.0,
             music: None,
             music_volume: 0.0,
@@ -301,6 +339,13 @@ impl Engine {
             now,
             shown: None,
         }
+    }
+
+    fn random(&mut self) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng
     }
 
     /// Moves to another song: `delta` 1 is the next one (reshuffling after
@@ -416,8 +461,13 @@ impl Engine {
                 else {
                     return;
                 };
+                let speed = if s.varies() {
+                    1.0 + PITCH_SPREAD * (self.random() % 201) as f32 / 100.0 - PITCH_SPREAD
+                } else {
+                    1.0
+                };
                 if let Some(d) = self.device() {
-                    d.mixer().add(buf.amplify(volume));
+                    d.mixer().add(buf.speed(speed).amplify(volume));
                 }
             }
             Cmd::SfxVolume(v) => self.sfx_volume = v,
@@ -462,10 +512,7 @@ impl Engine {
     fn shuffle(&mut self) {
         for i in (1..self.tracks.len()).rev() {
             // xorshift64
-            self.rng ^= self.rng << 13;
-            self.rng ^= self.rng >> 7;
-            self.rng ^= self.rng << 17;
-            let j = (self.rng % (i as u64 + 1)) as usize;
+            let j = (self.random() % (i as u64 + 1)) as usize;
             self.tracks.swap(i, j);
         }
     }
@@ -542,100 +589,6 @@ impl Engine {
     }
 }
 
-/// The interface sounds, as soft bell-like tones.
-mod synth {
-    use super::Sfx;
-    use rodio::buffer::SamplesBuffer;
-    use std::num::NonZero;
-
-    const RATE: u32 = 48_000;
-
-    /// Adds one tone to `out`, starting `at` seconds in: a pitch gliding
-    /// from `f0` to `f1` Hz over `dur` seconds, at peak `amp`, dying away
-    /// at `decay` per second.
-    fn tone(out: &mut Vec<f32>, at: f32, f0: f32, f1: f32, dur: f32, amp: f32, decay: f32) {
-        let rate = RATE as f32;
-        let start = (at * rate) as usize;
-        let n = (dur * rate) as usize;
-        if out.len() < start + n {
-            out.resize(start + n, 0.0);
-        }
-        let attack = 0.004 * rate;
-        let release = (0.012 * rate).min(n as f32);
-        let mut phase = 0.0f32;
-        for i in 0..n {
-            let t = i as f32 / rate;
-            let f = f0 + (f1 - f0) * (i as f32 / n as f32);
-            phase += std::f32::consts::TAU * f / rate;
-            // A little of the second and third harmonics: a soft bell.
-            let wave = phase.sin() + 0.22 * (2.0 * phase).sin() + 0.06 * (3.0 * phase).sin();
-            let mut env = (-decay * t).exp();
-            if (i as f32) < attack {
-                env *= i as f32 / attack;
-            }
-            let left = (n - i) as f32;
-            if left < release {
-                env *= left / release;
-            }
-            out[start + i] += wave * env * amp;
-        }
-    }
-
-    pub fn samples(s: Sfx) -> Vec<f32> {
-        let mut o = Vec::new();
-        match s {
-            Sfx::Move => tone(&mut o, 0.0, 1250.0, 1180.0, 0.05, 0.30, 70.0),
-            Sfx::Filter => tone(&mut o, 0.0, 830.0, 760.0, 0.07, 0.32, 48.0),
-            Sfx::Key => tone(&mut o, 0.0, 1900.0, 1800.0, 0.03, 0.18, 120.0),
-            Sfx::Confirm => {
-                tone(&mut o, 0.0, 880.0, 880.0, 0.10, 0.30, 30.0);
-                tone(&mut o, 0.06, 1320.0, 1320.0, 0.16, 0.30, 24.0);
-            }
-            Sfx::Back => {
-                tone(&mut o, 0.0, 1175.0, 1175.0, 0.09, 0.26, 34.0);
-                tone(&mut o, 0.055, 784.0, 784.0, 0.14, 0.26, 26.0);
-            }
-            Sfx::Toggle => tone(&mut o, 0.0, 990.0, 1120.0, 0.06, 0.30, 55.0),
-            Sfx::Open => {
-                tone(&mut o, 0.0, 520.0, 780.0, 0.18, 0.26, 14.0);
-                tone(&mut o, 0.03, 1040.0, 1560.0, 0.15, 0.08, 20.0);
-            }
-            Sfx::Close => {
-                tone(&mut o, 0.0, 780.0, 520.0, 0.16, 0.24, 16.0);
-                tone(&mut o, 0.0, 1560.0, 1040.0, 0.12, 0.06, 22.0);
-            }
-            Sfx::Launch => {
-                // A rising C major arpeggio over a low C.
-                tone(&mut o, 0.0, 261.6, 261.6, 1.1, 0.16, 3.0);
-                for (k, f) in [523.3, 659.3, 784.0, 1046.5].into_iter().enumerate() {
-                    tone(&mut o, 0.07 * k as f32, f, f, 0.95, 0.20, 4.5);
-                }
-            }
-            Sfx::Error => {
-                tone(&mut o, 0.0, 233.1, 233.1, 0.08, 0.32, 24.0);
-                tone(&mut o, 0.10, 196.0, 196.0, 0.12, 0.32, 24.0);
-            }
-        }
-        // Never louder than half scale, whatever the tones add up to.
-        let peak = o.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-        if peak > 0.5 {
-            o.iter_mut().for_each(|x| *x *= 0.5 / peak);
-        }
-        o
-    }
-
-    pub fn render(s: Sfx) -> SamplesBuffer {
-        SamplesBuffer::new(
-            NonZero::new(1).unwrap(),
-            NonZero::new(RATE).unwrap(),
-            samples(s)
-                .into_iter()
-                .map(|x| x as rodio::Sample)
-                .collect::<Vec<_>>(),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,7 +596,10 @@ mod tests {
     #[test]
     fn every_sound_is_short_and_not_too_loud() {
         for s in Sfx::ALL {
-            let o = synth::samples(s);
+            let b = s.decode();
+            assert_eq!(b.sample_rate().get(), 48_000, "{s:?}");
+            assert_eq!(b.channels().get(), 1, "{s:?}");
+            let o: Vec<_> = b.collect();
             assert!(!o.is_empty(), "{s:?} is silent");
             assert!(o.len() < 48_000 * 2, "{s:?} is too long");
             assert!(o.iter().all(|x| x.abs() <= 0.5 + 1e-4), "{s:?} clips");
