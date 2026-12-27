@@ -305,8 +305,10 @@ impl LauncherView {
                 self.open_browser(Purpose::RomFolder(info.emulator.id));
             }
             (MenuAction::RemoveRomFolder(folder), Some(_)) => {
+                let watch = self.watch_wake.clone();
                 self.db_task(move |db, _| async move {
                     db.remove_rom_directory(&folder).await?;
+                    watch.notify_one();
                     Ok(Some("ROM folder removed".to_string()))
                 });
             }
@@ -323,8 +325,10 @@ impl LauncherView {
             (MenuAction::RemoveEmulator, Some(info)) => {
                 let e = info.emulator;
                 self.set_modal(Modal::None);
+                let watch = self.watch_wake.clone();
                 self.db_task(move |db, _| async move {
                     db.remove_emulator(&e.id).await?;
+                    watch.notify_one();
                     Ok(Some(format!("Removed {}", e.name)))
                 });
             }
@@ -488,9 +492,13 @@ impl LauncherView {
         let dir_id = format!("romdir:{}", moonglass_core::id::path_hash(&normalized));
         let emulator_id = info.emulator.id.clone();
         let path = path.to_string_lossy().into_owned();
+        let watch = self.watch_wake.clone();
         self.db_task(move |db, cache| async move {
             db.add_rom_directory(&dir_id, &path, &emulator_id, &platform, true)
                 .await?;
+            // Watched from now on, not only once the scan and its artwork
+            // downloads are done.
+            watch.notify_one();
             let before = db.games().await?.len();
             crate::library::scan_all(&db, now_unix()).await?;
             crate::artwork::refresh(&db, &cache, false).await?;

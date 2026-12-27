@@ -23,7 +23,7 @@ opens the carousel (or first-time setup on an empty library).
 | API keys pasted with Ctrl+V or the keyboard's Paste key; a key already copied is filled in | Done |
 | First-time setup | Done |
 | File browser, Add a game (also by dropping a program on the window), per-game Options | Done; dropping is untested |
-| Emulator profiles, presets (Switch included, Flatpaks found on Linux) and ROM folders | Done; Flatpak detection untested |
+| Emulator profiles, presets (Switch included, Flatpaks found on Linux) and ROM folders, watched for changes as soon as they are added | Done; Flatpak detection untested |
 | Launch options for Steam games | Done; not yet tried with a game |
 | Steam friends in your games, Join, borrowed-game warning (5.6) | Done; not yet tried with a key |
 | Steam account switcher, and the library limited to what the account can play (5.7) | Done on Windows; Linux untested |
@@ -32,12 +32,13 @@ opens the carousel (or first-time setup on an empty library).
 | Battle.net and Microsoft Store / Xbox app games (Windows): found, started through Battle.net or Windows, watched by their folder | Done; found on a real install, not yet started from Moonglass |
 | Steam's own playtime for the signed-in account, shown with Moonglass's (5.1) | Done on Windows |
 | Now Playing shows the time, controller battery and total playtime | Done |
-| Quick Menu on Now Playing: save a clip or screenshot through Xbox Game Bar, NVIDIA or AMD (Windows) or gpu-screen-recorder (Linux), the game's own volume, Stop (5.8) | Done on Windows; not yet tried with a game, Linux untested |
+| Quick Menu on Now Playing: save a clip or screenshot through Xbox Game Bar, NVIDIA or AMD (Windows) or gpu-screen-recorder (Linux), the game's own volume, Stop (5.8) | Done on Windows, tried with a game; Linux untested |
+| Updates from GitHub releases, refused without a matching checksum; What's new shown after an update and in Settings (spec 4.5) | Done; What's new not yet seen after a real update |
 | Turning any store off, in Settings → Stores and in first-time setup | Done |
 | Display: fullscreen with a resolution (Windows), borderless window, or a window | Done; resolution change not yet tried on a second display |
 | Library database checked on every start, backed up, repaired from the backup when damaged, closed cleanly; SQLite 3.51.3 (spec 6) | Done on Windows |
 | Releasing images that are no longer drawn | Done |
-| Packaging: Windows `.exe` and zip, Linux tarball and AppImage, release workflow | Done; the Linux packaging and the workflow have not run yet |
+| Packaging: Windows `.exe` and zip, Linux tarball and AppImage, release workflow | Done; three betas published. The Linux files have not been run on a real computer |
 
 ## Performance against the targets (spec 7)
 
@@ -64,8 +65,6 @@ frame-time tool. Linux has not been measured.
 * Linux: the keyboard restore hotkey, the X11 launcher-window close request,
   and Epic artwork without a SteamGridDB key.
 * Extra helper processes to ignore can be stored but not edited in Settings.
-* A ROM folder added in Settings is scanned at once but only watched for
-  changes from the next start.
 * Epic's namespaced-URI fallback is manual (`moonglass launch --epic-fallback`).
 * The CPU target while a game runs needs a change in GPUI (spec 9).
 * GOG with a real install: Galaxy's `/command=runGame` launch, the Galaxy

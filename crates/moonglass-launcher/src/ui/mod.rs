@@ -9,7 +9,7 @@
 //! backdrop it crossfades into, the launch overlay or the Quick Menu, Settings
 //! or first-time setup, a modal (on-screen keyboard, file browser,
 //! per-game options, or a menu: emulators, Steam accounts, Steam folder,
-//! Steam apps that are not games), then a toast and the exit progress.
+//! Steam apps that are not games, or the changelog), then a toast and the exit progress.
 //! Input goes to the topmost layer.
 
 mod anim;
@@ -29,6 +29,7 @@ mod settings;
 mod setup;
 pub mod spring;
 mod theme;
+mod whats_new;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -57,6 +58,7 @@ use moonglass_platform::{
 };
 
 use crate::audio::{Audio, NowPlaying, Sfx};
+use crate::changelog;
 use crate::friends::{self, Friend};
 use crate::launch::{self, Running, SteamJoin};
 use crate::now_unix;
@@ -74,6 +76,7 @@ use quick::{QuickItem, QuickMenu};
 use settings::{Item, SettingsCmd, SettingsInfo, SettingsState};
 use spring::Spring;
 use theme::{hex_color, on};
+use whats_new::WhatsNew;
 
 /// Mouse-wheel distance that moves the selection by one card.
 const WHEEL_STEP_PX: f32 = 60.0;
@@ -125,6 +128,10 @@ pub struct Loaded {
     steam_ignored: Vec<u32>,
     /// The background music folder, if one was chosen.
     music_folder: Option<String>,
+    /// Stores whose client is on this computer.
+    store_clients: Vec<Source>,
+    /// The version that last ran with this library, once one recorded it.
+    last_version: Option<String>,
     /// Said on the first frame when the library had to be recovered.
     pub recovery: Option<String>,
 }
@@ -184,13 +191,40 @@ impl Loaded {
                 .ok()
                 .flatten()
                 .unwrap_or(false),
+            store_clients: tokio::task::spawn_blocking(store_clients)
+                .await
+                .unwrap_or_default(),
+            last_version: db
+                .setting::<String>(changelog::SETTING_LAST_VERSION)
+                .await
+                .ok()
+                .flatten(),
             recovery: None,
         }
     }
 }
 
+/// The stores whose client is on this computer. Blocking: it goes through
+/// the registry (every installed program, for Battle.net), which takes
+/// several frames' time.
+fn store_clients() -> Vec<Source> {
+    prefs::STORES
+        .into_iter()
+        .filter(|s| match s {
+            Source::Steam => moonglass_platform::steam_root().is_some(),
+            Source::Epic => moonglass_platform::epic_source().is_some(),
+            Source::Gog => moonglass_platform::gog_source().is_some(),
+            Source::BattleNet => moonglass_platform::battlenet_source().is_some(),
+            // Every Windows has the Store: it counts once a game is found.
+            Source::MsStore | Source::Exe | Source::Rom => false,
+        })
+        .collect()
+}
+
 enum UiEvent {
     Library(Vec<Game>),
+    /// Which stores' clients are on this computer ([`store_clients`]).
+    StoreClients(Vec<Source>),
     /// The startup scan finished (first-run setup shows what it found).
     Scanned,
     Emulators(Vec<EmulatorInfo>),
@@ -339,6 +373,7 @@ enum Modal {
     Browser(Browser),
     Options(Box<OptionsMenu>),
     Menu(Menu),
+    WhatsNew(WhatsNew),
 }
 
 enum Screen {
@@ -385,6 +420,8 @@ pub struct LauncherView {
     friends_status: friends::Status,
     /// Wakes the friends poll when the key changes.
     friends_wake: Arc<tokio::sync::Notify>,
+    /// Tells the file watcher that the folders to watch changed.
+    watch_wake: Arc<tokio::sync::Notify>,
     steam: SteamAccounts,
     /// The installed Steam games `steam` was read for (a hash of their
     /// AppIDs): what an account can play is read again when it changes.
@@ -441,6 +478,8 @@ pub struct LauncherView {
     overlay: Overlay,
     toast: Option<(String, Instant)>,
     update: UpdateState,
+    /// Changes to show once the home screen is up, after an update.
+    news: Vec<changelog::Entry>,
     browser_generation: u64,
 
     lifecycle: Lifecycle,
@@ -453,8 +492,10 @@ pub struct LauncherView {
     /// The restore hotkey's buttons and hold time, read by its threads.
     restore_config: Arc<moonglass_platform::RestoreConfig>,
     steam_root_manual: Option<String>,
-    /// Stores found on this computer (their client, or installed games),
-    /// refreshed with each library load.
+    /// Stores whose client is on this computer, looked for again in the
+    /// background with each library load.
+    store_clients: Vec<Source>,
+    /// Stores found on this computer (their client, or installed games).
     stores_found: Vec<Source>,
     steam_ignored: Vec<u32>,
     sgdb_key_set: bool,
@@ -655,6 +696,7 @@ impl LauncherView {
             friends: friends::Snapshot::default(),
             friends_status: friends::Status::default(),
             friends_wake,
+            watch_wake: Arc::new(tokio::sync::Notify::new()),
             steam: SteamAccounts::default(),
             steam_apps_seen: 0,
             steam_switching: None,
@@ -692,6 +734,7 @@ impl LauncherView {
             },
             toast: None,
             update: UpdateState::Idle,
+            news: Vec::new(),
             quit_hold: None,
             browser_generation: 0,
             lifecycle: Lifecycle::new(Timing {
@@ -706,6 +749,7 @@ impl LauncherView {
             hotkey,
             restore_config,
             steam_root_manual: loaded.steam_root_manual,
+            store_clients: loaded.store_clients,
             stores_found: Vec::new(),
             steam_ignored: loaded.steam_ignored,
             sgdb_key_set: loaded.sgdb_key_set,
@@ -732,6 +776,7 @@ impl LauncherView {
         };
         // First start: nothing in the library yet and setup never done.
         let first_run = !loaded.setup_done && loaded.games.iter().all(|g| !g.is_installed);
+        view.version_started(loaded.last_version.as_deref(), first_run);
         view.handle(UiEvent::Library(loaded.games), window, cx);
         if first_run {
             view.open_setup();
@@ -747,13 +792,13 @@ impl LauncherView {
     // ------------------------------------------------------------ backend
 
     /// The library as stored is already on screen ([`Loaded`]); this brings
-    /// it up to date behind the startup animation: scan, artwork, then file
-    /// watching.
+    /// it up to date behind the startup animation (scan, then artwork) and
+    /// keeps it so by watching its folders.
     fn startup(&self) {
         let db = self.backend.db.clone();
         let tx = self.tx.clone();
         let cache = self.backend.paths.cache_dir.clone();
-        let rt = self.backend.rt.clone();
+        let watch_wake = self.watch_wake.clone();
         self.backend.rt.spawn(async move {
             let send = |db: Db, tx: UnboundedSender<UiEvent>| async move {
                 if let Ok(g) = db.games().await {
@@ -765,31 +810,25 @@ impl LauncherView {
             }
             send(db.clone(), tx.clone()).await;
             let _ = tx.unbounded_send(UiEvent::Scanned);
+
+            // Before the artwork, which may take long to download: a file
+            // that changes meanwhile is noticed. Scans and artwork take
+            // turns (`LIBRARY_WORK`).
+            {
+                let (db, tx, cache) = (db.clone(), tx.clone(), cache.clone());
+                tokio::spawn(crate::watch::run(db.clone(), watch_wake, move || {
+                    let (db, tx, cache) = (db.clone(), tx.clone(), cache.clone());
+                    async move {
+                        let _ = crate::library::scan_all(&db, now_unix()).await;
+                        let _ = crate::artwork::refresh(&db, &cache, false).await;
+                        send(db, tx).await;
+                    }
+                }));
+            }
             if let Err(e) = crate::artwork::refresh(&db, &cache, false).await {
                 tracing::error!("artwork failed: {e:#}");
             }
             send(db.clone(), tx.clone()).await;
-
-            // Watchers: debounced rescan + artwork + reload.
-            if let Ok(targets) = crate::watch::watch_targets(&db).await {
-                let (wtx, mut wrx) = unbounded::<()>();
-                match crate::watch::start(targets, move || {
-                    let _ = wtx.unbounded_send(());
-                }) {
-                    Ok(watcher) => {
-                        tracing::info!(folders = watcher.watched.len(), "watching library folders");
-                        rt.spawn(async move {
-                            let _keep = watcher;
-                            while wrx.next().await.is_some() {
-                                let _ = crate::library::scan_all(&db, now_unix()).await;
-                                let _ = crate::artwork::refresh(&db, &cache, false).await;
-                                send(db.clone(), tx.clone()).await;
-                            }
-                        });
-                    }
-                    Err(e) => tracing::warn!("file watching unavailable: {e:#}"),
-                }
-            }
         });
     }
 
@@ -1156,6 +1195,10 @@ impl LauncherView {
                 let first = !self.loaded;
                 self.games = games;
                 self.refresh_stores_found();
+                if self.loaded {
+                    // The first library came with them ([`Loaded`]).
+                    self.look_for_store_clients();
+                }
                 self.steam_apps_changed();
                 // New or changed artwork comes with a library reload.
                 self.forget_file_facts();
@@ -1183,6 +1226,13 @@ impl LauncherView {
                     }
                 }
                 cx.notify();
+            }
+            UiEvent::StoreClients(clients) => {
+                if clients != self.store_clients {
+                    self.store_clients = clients;
+                    self.refresh_stores_found();
+                    cx.notify();
+                }
             }
             UiEvent::Emulators(list) => {
                 self.emulators_changed(list);
@@ -1346,6 +1396,7 @@ impl LauncherView {
                 cx.notify();
             }
         }
+        self.show_news(cx);
         self.quick_tick(window);
         self.sync_music(window);
         if self.refresh_now_playing() {
@@ -1414,6 +1465,11 @@ impl LauncherView {
                     self.close_modal(cx);
                 } else if let Some(action) = m.nav(a) {
                     self.run_menu_action(action, cx);
+                }
+            }
+            Modal::WhatsNew(n) => {
+                if n.nav(a, f32::from(window.viewport_size().height) / 1080.0) {
+                    self.close_modal(cx);
                 }
             }
             Modal::None => {
@@ -1768,18 +1824,20 @@ impl LauncherView {
         });
     }
 
+    /// Looks for the stores' clients again, off the UI thread.
+    fn look_for_store_clients(&self) {
+        let tx = self.tx.clone();
+        self.backend.rt.spawn_blocking(move || {
+            let _ = tx.unbounded_send(UiEvent::StoreClients(store_clients()));
+        });
+    }
+
     /// Which stores are on this computer: their client was found, or some
     /// of their games are installed. Setup offers these to turn off.
     fn refresh_stores_found(&mut self) {
-        let client = |s: Source| match s {
-            Source::Steam => {
-                self.steam_root_manual.is_some() || moonglass_platform::steam_root().is_some()
-            }
-            Source::Epic => moonglass_platform::epic_source().is_some(),
-            Source::Gog => moonglass_platform::gog_source().is_some(),
-            Source::BattleNet => moonglass_platform::battlenet_source().is_some(),
-            // Every Windows has the Store: it counts once a game is found.
-            Source::MsStore | Source::Exe | Source::Rom => false,
+        let client = |s: Source| {
+            self.store_clients.contains(&s)
+                || (s == Source::Steam && self.steam_root_manual.is_some())
         };
         let found: Vec<Source> = prefs::STORES
             .into_iter()
@@ -1840,7 +1898,7 @@ impl LauncherView {
                     b.jump_to(c);
                 }
             }
-            Modal::Options(_) | Modal::Menu(_) => {}
+            Modal::Options(_) | Modal::Menu(_) | Modal::WhatsNew(_) => {}
             Modal::None => {
                 // Typing on a physical keyboard searches (spec 3, Search).
                 if self.is_home_idle() {
@@ -2527,9 +2585,11 @@ impl LauncherView {
         // Empty means "find it automatically".
         let value = self.steam_root_manual.clone().unwrap_or_default();
         self.toast = Some(("Rescanning…".into(), Instant::now()));
+        let watch = self.watch_wake.clone();
         self.db_task(move |db, cache| async move {
             db.set_setting(crate::library::SETTING_STEAM_ROOT, &value)
                 .await?;
+            watch.notify_one();
             let s = crate::library::scan_all(&db, now_unix()).await?;
             crate::artwork::refresh(&db, &cache, false).await?;
             Ok(Some(s.lines.join(" · ")))
@@ -2748,6 +2808,7 @@ impl LauncherView {
                 }
                 Item::Exit => cx.quit(),
                 Item::Updates => self.update_action(cx),
+                Item::WhatsNew => self.open_whats_new("What's new", changelog::all(), cx),
                 Item::AddEmulator => self.open_preset_menu(),
                 Item::Emulator(i) => {
                     if let Some(id) = self.emulators.get(i).map(|e| e.emulator.id.clone()) {
@@ -2845,6 +2906,59 @@ impl LauncherView {
             Ok(()) => cx.quit(),
             Err(e) => self.toast(format!("Couldn't restart: {e}. Start Moonglass again"), cx),
         }
+    }
+
+    /// Notes that this version runs with this library. When that is news (an
+    /// update, not a first start), its changes are shown once the home
+    /// screen is up ([`Self::show_news`]).
+    fn version_started(&mut self, last: Option<&str>, first_run: bool) {
+        if !first_run {
+            self.news = changelog::news(changelog::all(), last, update::CURRENT);
+        }
+        if self.news.is_empty() && last != Some(update::CURRENT) {
+            self.save_version();
+        }
+    }
+
+    fn save_version(&self) {
+        let db = self.backend.db.clone();
+        self.backend.rt.spawn(async move {
+            if let Err(e) = db
+                .set_setting(changelog::SETTING_LAST_VERSION, &update::CURRENT)
+                .await
+            {
+                tracing::error!(error = %e, "saving the version");
+            }
+        });
+    }
+
+    /// Shows the changes of an update as soon as nothing else is on screen.
+    /// Only then do they count as shown: quitting before that shows them at
+    /// the next start.
+    fn show_news(&mut self, cx: &mut Context<Self>) {
+        if self.news.is_empty() || !self.drawn || self.intro_start.is_some() || !self.is_home_idle()
+        {
+            return;
+        }
+        let entries = std::mem::take(&mut self.news);
+        self.open_whats_new(
+            format!("Updated to Moonglass {}", update::CURRENT),
+            entries,
+            cx,
+        );
+        self.save_version();
+    }
+
+    fn open_whats_new(
+        &mut self,
+        title: impl Into<String>,
+        entries: Vec<changelog::Entry>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_modal(Modal::WhatsNew(WhatsNew::new(title, entries)));
+        // Whether there is more to scroll to is known once it was drawn.
+        self.repaint_after(Duration::from_millis(50), cx);
+        cx.notify();
     }
 
     // ------------------------------------------------------------- launch
@@ -3516,6 +3630,9 @@ impl Render for LauncherView {
                 root = root.child(self.render_options(m, x, y, u, modal, cx));
             }
             Some(Modal::Menu(m)) => root = root.child(self.render_menu(m, w, u, modal, cx)),
+            Some(Modal::WhatsNew(n)) => {
+                root = root.child(self.render_whats_new(n, (w, h), u, modal, cx))
+            }
             Some(Modal::None) | None => {}
         }
 

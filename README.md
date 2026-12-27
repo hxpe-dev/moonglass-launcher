@@ -51,7 +51,7 @@ It starts in under a second, and while you play, it does nothing at all.
   sounds and background music from your own folder.
 - **No account, nothing left running.** Use the installer or the single
   portable file; nothing keeps running once you close it. Updates install
-  from inside the app.
+  from inside the app, checked against their checksum, and show what's new.
 
 ## Install
 
@@ -67,6 +67,7 @@ Download the latest build from the
 The first start scans your stores and walks you through optional extras
 (emulators, a SteamGridDB key). Updates are offered in
 **Settings → System → Updates**, and checked for shortly after each start.
+What changed in each version is in the [changelog](CHANGELOG.md).
 
 Moonglass keeps its library and settings in `%APPDATA%\Moonglass` on Windows
 and `~/.local/share/moonglass` on Linux; run `moonglass paths` to see every
@@ -180,8 +181,10 @@ shared between Windows and Linux.
 
 ### Releasing
 
-Change `version` in the root `Cargo.toml` (for example `0.1.0-beta.2` or
-`0.2.0`) and push to `main`. The release workflow notices a version that has
+In [CHANGELOG.md](CHANGELOG.md), rename `Unreleased` to the new version and
+date: Moonglass shows that part to players after they update, and the tests
+fail without it. Change `version` in the root `Cargo.toml` (for example
+`0.1.0-beta.2` or `0.2.0`) and push to `main`. The release workflow notices a version that has
 no `v<version>` tag yet, runs the tests, builds both platforms and publishes
 the release with the executables attached. A version with a suffix such as
 `-beta.2` is published as a pre-release, which only beta builds are offered.

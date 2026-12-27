@@ -12,6 +12,7 @@
 
 mod artwork;
 mod audio;
+mod changelog;
 mod friends;
 mod launch;
 mod library;

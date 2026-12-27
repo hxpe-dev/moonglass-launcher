@@ -1,7 +1,8 @@
 //! Updates (spec 4.5): Moonglass checks the latest GitHub release of its
 //! repository, downloads the release file for this computer, checks it
 //! against the SHA-256 digest GitHub publishes, and puts it in place of the
-//! program. The new version runs from the next start, which Settings offers
+//! program. A file without a digest is refused: nothing unchecked is ever
+//! installed. The new version runs from the next start, which Settings offers
 //! right away.
 //!
 //! A release is tagged `v` + the version in `Cargo.toml` (`v0.1.0`,
@@ -46,7 +47,8 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    /// Hex SHA-256, when GitHub published one.
+    /// Hex SHA-256, when GitHub published one. Without it the file is not
+    /// installed.
     pub sha256: Option<String>,
 }
 
@@ -227,6 +229,7 @@ fn evaluate(releases: Vec<GhRelease>, current: &str, want: ReleaseAsset) -> anyh
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_ascii_lowercase);
     Ok(Check::Available(Release {
         version,
@@ -246,6 +249,14 @@ fn download_path(target: &UpdateTarget) -> PathBuf {
     let mut name = target.file.as_os_str().to_owned();
     name.push(".download");
     PathBuf::from(name)
+}
+
+/// The digest `asset` must have. An asset without one cannot be checked, so
+/// it is not even downloaded.
+fn required_digest(asset: &Asset) -> anyhow::Result<&str> {
+    asset.sha256.as_deref().ok_or_else(|| {
+        anyhow!("GitHub gives no checksum for this version, so it can't be verified and was not installed")
+    })
 }
 
 /// Downloads `release`, checks it, and installs it over the program.
@@ -274,6 +285,7 @@ pub async fn install(release: &Release, progress: impl Fn(f32)) -> anyhow::Resul
 async fn download(release: &Release, dest: &Path, progress: &impl Fn(f32)) -> anyhow::Result<()> {
     use tokio::io::AsyncWriteExt;
     let asset = &release.asset;
+    let want = required_digest(asset)?;
     if asset.size > MAX_DOWNLOAD_BYTES {
         bail!("the download is unexpectedly large");
     }
@@ -316,10 +328,8 @@ async fn download(release: &Release, dest: &Path, progress: &impl Fn(f32)) -> an
         bail!("the download was cut short");
     }
     let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    match &asset.sha256 {
-        Some(want) if *want != digest => bail!("the download is damaged (checksum mismatch)"),
-        Some(_) => {}
-        None => tracing::warn!(asset = %asset.name, "release has no digest; size checked only"),
+    if want != digest {
+        bail!("the download is damaged (checksum mismatch)");
     }
     Ok(())
 }
@@ -381,7 +391,7 @@ mod tests {
                     name: (*n).into(),
                     browser_download_url: format!("https://x/{n}"),
                     size: 10,
-                    digest: Some("sha256:ABCD".into()),
+                    digest: Some(format!("sha256:{}", "AB".repeat(32))),
                 })
                 .collect(),
         }
@@ -418,7 +428,7 @@ mod tests {
             };
             assert_eq!(r.version, "0.2.0");
             assert_eq!(r.asset.name, name);
-            assert_eq!(r.asset.sha256.as_deref(), Some("abcd"));
+            assert_eq!(required_digest(&r.asset).unwrap(), "ab".repeat(32));
         }
     }
 
@@ -461,6 +471,19 @@ mod tests {
             ReleaseAsset::LinuxAppImage,
         );
         assert!(linux.is_err());
+    }
+
+    #[test]
+    fn a_file_without_a_usable_digest_is_refused() {
+        for digest in [None, Some("sha256:"), Some("sha256:abcd"), Some("md5:abcd")] {
+            let mut r = release("v0.2.0", WIN);
+            r.assets[0].digest = digest.map(Into::into);
+            let Check::Available(r) = evaluate(vec![r], "0.1.0", ReleaseAsset::WindowsExe).unwrap()
+            else {
+                panic!("expected an update");
+            };
+            assert!(required_digest(&r.asset).is_err(), "{digest:?}");
+        }
     }
 
     #[test]

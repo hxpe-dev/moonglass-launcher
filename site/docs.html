@@ -379,7 +379,7 @@
         <p>Put quotes around a placeholder, as in <code>-e "{rom}"</code>. Arguments never pass through a shell, so paths with spaces or odd characters are safe.</p>
 
         <h3>Managing an emulator</h3>
-        <p>Select an emulator in <em>Settings → Emulators</em> to change its program, arguments or file types, add another ROM folder, or remove a folder or the whole emulator. Removing asks for a second press.</p>
+        <p>Select an emulator in <em>Settings → Emulators</em> to change its program, arguments or file types, add another ROM folder, or remove a folder or the whole emulator. Removing asks for a second press. A folder you add is scanned at once and watched from then on: games you copy into it later appear by themselves.</p>
 
         <h3>How games are found in a ROM folder</h3>
         <ul>
@@ -572,8 +572,9 @@
               <tr><th scope="row">First-time setup</th><td>Run <a href="#setup">setup</a> again.</td></tr>
               <tr><th scope="row">Logs</th><td>Where the log files are.</td></tr>
               <tr><th scope="row">Version</th><td>The Moonglass version.</td></tr>
-              <tr><th scope="row">Updates</th><td>Check for a new version, install it, then restart into it. Betas get newer betas and final releases; a final release gets final releases only.</td></tr>
+              <tr><th scope="row">Updates</th><td>Check for a new version, install it, then restart into it. Betas get newer betas and final releases; a final release gets final releases only. Each download is checked against the checksum GitHub publishes; one that can't be checked is not installed.</td></tr>
               <tr><th scope="row">Check for updates at startup</th><td><strong>On</strong> · Off. Says something only when there is a new version.</td></tr>
+              <tr><th scope="row">What's new</th><td>What changed in each version. After an update, Moonglass shows the new part by itself, once.</td></tr>
               <tr><th scope="row">Exit Moonglass</th><td>Quit.</td></tr>
             </tbody>
           </table>
@@ -728,6 +729,7 @@
         <p class="label">Project</p>
         <a href="https://github.com/hxpe-dev/moonglass-launcher">Source code</a>
         <a href="https://github.com/hxpe-dev/moonglass-launcher/releases">Releases</a>
+        <a href="https://github.com/hxpe-dev/moonglass-launcher/blob/main/CHANGELOG.md">Changelog</a>
         <a href="https://github.com/hxpe-dev/moonglass-launcher/issues">Report a problem</a>
       </nav>
       <nav class="cell" aria-label="Read">

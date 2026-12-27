@@ -97,6 +97,8 @@ pub enum Item {
     /// Check for, install, or restart into a new release.
     Updates,
     CheckUpdates,
+    /// The changelog.
+    WhatsNew,
     Exit,
     /// Fullscreen, borderless window or window.
     DisplayMode,
@@ -175,6 +177,7 @@ pub fn items(section: Section, emulators: usize) -> Vec<Item> {
             Item::Version,
             Item::Updates,
             Item::CheckUpdates,
+            Item::WhatsNew,
             Item::Exit,
         ],
     };
@@ -234,6 +237,7 @@ impl Item {
             | Item::Music
             | Item::RunSetup
             | Item::Updates
+            | Item::WhatsNew
             | Item::Exit => Kind::Action,
             Item::LibraryInfo
             | Item::FriendsInfo
@@ -296,6 +300,7 @@ impl Item {
             Item::Version => "Version",
             Item::Updates => "Updates",
             Item::CheckUpdates => "Check for updates at startup",
+            Item::WhatsNew => "What's new",
             Item::Exit => "Exit Moonglass",
             Item::DisplayMode => "Display",
             Item::Resolution => "Fullscreen resolution",
@@ -723,6 +728,7 @@ fn value(item: Item, prefs: &Prefs, info: &SettingsInfo) -> String {
         Item::Version => env!("CARGO_PKG_VERSION").into(),
         Item::Updates => info.update.clone(),
         Item::CheckUpdates => on_off(prefs.check_updates).into(),
+        Item::WhatsNew => "Read".into(),
         Item::Exit => "Exit".into(),
     }
 }

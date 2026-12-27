@@ -409,7 +409,14 @@ impl Engine {
 
     fn run(mut self, rx: Receiver<Cmd>) {
         loop {
-            match rx.recv_timeout(STEP) {
+            // Without music to play or fade, only a command changes
+            // anything: sleep until one comes (spec 7).
+            let next = if self.is_idle() {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(STEP)
+            };
+            match next {
                 Ok(c) => self.command(c),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -522,14 +529,24 @@ impl Engine {
         self.publish();
     }
 
-    /// Fades the music toward its volume, and opens the next song when one
-    /// ends.
-    fn fade_and_queue(&mut self) {
-        let target = if self.music_active && !self.user_paused && !self.tracks.is_empty() {
+    /// The gain the music fades toward: zero when it should not play.
+    fn music_target(&self) -> f32 {
+        if self.music_active && !self.user_paused && !self.tracks.is_empty() {
             self.music_volume
         } else {
             0.0
-        };
+        }
+    }
+
+    /// No music is playing, fading or about to start.
+    fn is_idle(&self) -> bool {
+        self.music_target() <= 0.0 && self.music.as_ref().is_none_or(Player::is_paused)
+    }
+
+    /// Fades the music toward its volume, and opens the next song when one
+    /// ends.
+    fn fade_and_queue(&mut self) {
+        let target = self.music_target();
         // Nothing playing and nothing to play: leave the device alone.
         if self.music.is_none() && target <= 0.0 {
             return;
@@ -629,6 +646,31 @@ mod tests {
         assert!(e.now.lock().unwrap().is_some());
         e.command(Cmd::TogglePause);
         assert!(e.now.lock().unwrap().as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn sleeps_unless_there_is_music_to_play() {
+        let mut e = Engine::new(Arc::default());
+        assert!(e.is_idle(), "nothing chosen");
+        e.tracks = vec!["a.mp3".into()];
+        e.command(Cmd::MusicVolume(0.5));
+        assert!(e.is_idle(), "not in front");
+        e.command(Cmd::MusicActive(true));
+        assert!(!e.is_idle(), "about to start");
+        e.command(Cmd::TogglePause);
+        assert!(e.is_idle(), "paused before it started");
+
+        // Playing: awake until the fade out has ended and paused it.
+        let (player, _queue) = Player::new();
+        e.music = Some(player);
+        e.music_gain = 0.5;
+        assert!(!e.is_idle(), "fading out");
+        for _ in 0..100 {
+            e.music_step();
+        }
+        assert!(e.is_idle(), "faded out");
+        e.command(Cmd::TogglePause);
+        assert!(!e.is_idle(), "resumed");
     }
 
     #[test]

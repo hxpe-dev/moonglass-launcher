@@ -828,8 +828,10 @@ impl LauncherView {
             Some(len) => format!("{} / {}", clock(now.position), clock(len)),
             None => clock(now.position),
         };
-        // Eased between updates, which come twice a second.
-        let progress = now.progress().map(|p| self.glide("music-progress", p));
+        // Not eased: the song moves on every frame, so a spring following it
+        // would rarely settle and would redraw the screen at the display's
+        // full rate. Between two ticks the bar moves about a pixel.
+        let progress = now.progress();
         div()
             .ml(px(8.0 * u))
             .flex_1()
