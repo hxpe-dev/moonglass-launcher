@@ -8,7 +8,7 @@ Write changes for players, one line each, under `Unreleased`. When releasing,
 rename that heading to the version and date (`## 0.2.0 (2027-01-31)`): the
 tests fail for a version that has no part here.
 
-## Unreleased
+## 0.1.0-beta.4 (2026-12-27)
 
 - New: after an update, Moonglass shows what changed. Settings → System → What's new shows it again.
 - New: softer, modern interface sounds.

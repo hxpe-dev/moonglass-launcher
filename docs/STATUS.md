@@ -38,7 +38,7 @@ opens the carousel (or first-time setup on an empty library).
 | Display: fullscreen with a resolution (Windows), borderless window, or a window | Done; resolution change not yet tried on a second display |
 | Library database checked on every start, backed up, repaired from the backup when damaged, closed cleanly; SQLite 3.51.3 (spec 6) | Done on Windows |
 | Releasing images that are no longer drawn | Done |
-| Packaging: Windows `.exe` and zip, Linux tarball and AppImage, release workflow | Done; three betas published. The Linux files have not been run on a real computer |
+| Packaging: Windows `.exe` and zip, Linux tarball and AppImage, release workflow | Done; betas are published with it. The Linux files have not been run on a real computer |
 
 ## Performance against the targets (spec 7)
 
