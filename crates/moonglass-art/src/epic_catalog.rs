@@ -56,6 +56,7 @@ impl Catalog {
     pub fn load(path: &Path) -> Result<Self, ArtError> {
         let raw = std::fs::read(path).map_err(|e| ArtError::io(path, e))?;
         Self::parse(&raw).map_err(|message| ArtError::Catalog {
+            store: "Epic",
             path: path.to_path_buf(),
             message,
         })

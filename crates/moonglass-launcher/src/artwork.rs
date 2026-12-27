@@ -1,18 +1,20 @@
 //! Artwork orchestration (spec 5.2): for each game without artwork, try
-//! Steam's local cache, then the Epic launcher's or GOG's catalog, then SteamGridDB
-//! (with a key), then, for emulated games, the keyless game databases
+//! Steam's local cache, then the store's own catalog (Epic, GOG, Microsoft
+//! Store), then SteamGridDB (with a key), then Battle.net's box art, then, for emulated games, the keyless game databases
 //! ([`moonglass_art::rom_art`]), then a placeholder; ingest the result, and
 //! store it. Locked (user-chosen) artwork is never replaced.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use moonglass_art::battlenet_list::{self, GameList};
 use moonglass_art::epic_catalog::{self, Catalog};
 use moonglass_art::gog_catalog;
 use moonglass_art::ingest::{
     card_fill_image_path, card_image_path, ensure_fill_cards, ensure_motion_hero, ingest,
     is_placeholder_cover, CardCrop, IngestConfig, Ingested,
 };
+use moonglass_art::msstore_catalog;
 use moonglass_art::rom_art;
 use moonglass_art::steamgriddb::{Client, Lookup};
 use moonglass_art::{cache_folder_name, steam_cache, FoundArt};
@@ -31,6 +33,8 @@ pub struct ArtSummary {
     pub from_steam: usize,
     pub from_epic: usize,
     pub from_gog: usize,
+    pub from_battlenet: usize,
+    pub from_msstore: usize,
     pub from_sgdb: usize,
     pub from_rom_db: usize,
     pub placeholders: usize,
@@ -46,6 +50,12 @@ impl std::fmt::Display for ArtSummary {
         )?;
         if self.from_gog > 0 {
             write!(f, ", {} from GOG", self.from_gog)?;
+        }
+        if self.from_battlenet > 0 {
+            write!(f, ", {} from Battle.net", self.from_battlenet)?;
+        }
+        if self.from_msstore > 0 {
+            write!(f, ", {} from the Microsoft Store", self.from_msstore)?;
         }
         if self.from_rom_db > 0 {
             write!(f, ", {} from game databases", self.from_rom_db)?;
@@ -74,6 +84,14 @@ fn epic_catalog() -> Option<Catalog> {
             None
         }
     }
+}
+
+/// Battle.net's list of installed games, which names their box art.
+fn battlenet_list() -> Option<GameList> {
+    let path = moonglass_platform::battlenet_source()?.aggregate;
+    GameList::load(&path)
+        .map_err(|e| tracing::warn!(error = %e, "Battle.net artwork unavailable"))
+        .ok()
 }
 
 /// A game whose stored cover is the generated placeholder.
@@ -147,6 +165,14 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
     } else {
         None
     };
+    let battlenet = if games
+        .iter()
+        .any(|g| g.source == Source::BattleNet && unlocked(g))
+    {
+        battlenet_list()
+    } else {
+        None
+    };
     let http = moonglass_art::http_client()?;
     // Which emulator runs each ROM folder, to tell the system of a game.
     let emulator_names: HashMap<String, String> = db
@@ -172,7 +198,7 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
     } else {
         Vec::new()
     };
-    // An Epic or emulated game left with a placeholder is tried again: the
+    // A store or emulated game left with a placeholder is tried again: the
     // catalog may have gained it, or the last download may have failed.
     // Each is retried once per run (refreshes also follow every library
     // change and game session; a game no source knows would be looked up
@@ -180,7 +206,10 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
     let retry = |g: &Game| {
         has_placeholder(g)
             && ((g.source == Source::Epic && epic.is_some())
-                || matches!(g.source, Source::Gog | Source::Rom))
+                || matches!(
+                    g.source,
+                    Source::Gog | Source::BattleNet | Source::MsStore | Source::Rom
+                ))
             && RETRIED.lock().unwrap().insert(g.id.clone())
     };
     for g in games
@@ -223,6 +252,25 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
                 Err(e) => tracing::warn!(game = %g.id, error = %e, "GOG artwork download failed"),
             }
         }
+        let mut msstore_hit = false;
+        if let (Source::MsStore, Some(aumid)) = (g.source, &g.source_id) {
+            // `<package family>!<application ID>`
+            let family = aumid.split('!').next().unwrap_or_default();
+            let more = match msstore_catalog::lookup(&http, family).await {
+                Ok(Some(images)) => msstore_catalog::fetch(&http, &images, &found, &dir).await,
+                Ok(None) => Ok(FoundArt::default()),
+                Err(e) => Err(e),
+            };
+            match more {
+                Ok(more) => {
+                    msstore_hit = more.cover.is_some();
+                    found.fill_from(more);
+                }
+                Err(e) => {
+                    tracing::warn!(game = %g.id, error = %e, "Microsoft Store artwork download failed")
+                }
+            }
+        }
         let mut sgdb_hit = false;
         if let Some(client) = &sgdb {
             if !found.is_complete() {
@@ -240,6 +288,21 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
             }
         }
 
+        // Square, so a SteamGridDB poster is preferred.
+        let mut battlenet_hit = false;
+        if let (Source::BattleNet, Some(list), Some(uid)) = (g.source, &battlenet, &g.source_id) {
+            if let Some(url) = list.cover(uid).filter(|_| found.cover.is_none()) {
+                match battlenet_list::fetch(&http, url, &dir).await {
+                    Ok(cover) => {
+                        battlenet_hit = cover.is_some();
+                        found.cover = cover;
+                    }
+                    Err(e) => {
+                        tracing::warn!(game = %g.id, error = %e, "Battle.net artwork download failed")
+                    }
+                }
+            }
+        }
         let mut rom_hit = false;
         if g.source == Source::Rom && !found.is_complete() {
             let emulator = g
@@ -277,6 +340,10 @@ pub async fn refresh(db: &Db, cache_dir: &Path, force: bool) -> anyhow::Result<A
                     summary.from_epic += 1;
                 } else if gog_hit {
                     summary.from_gog += 1;
+                } else if battlenet_hit {
+                    summary.from_battlenet += 1;
+                } else if msstore_hit {
+                    summary.from_msstore += 1;
                 } else if sgdb_hit {
                     summary.from_sgdb += 1;
                 } else if rom_hit {

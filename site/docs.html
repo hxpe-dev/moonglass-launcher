@@ -317,8 +317,6 @@
         <ul>
           <li><strong>Windows only:</strong> games from the Microsoft Store, including PC Game Pass games installed with the Xbox app. They start through Windows, as they would from the Start menu.</li>
           <li>Only games made with Microsoft's current game kit are found, which covers recent Store and Game Pass games; some older Store games are not.</li>
-          <li>Battle.net and Store games have no free source of artwork: add a <a href="#artwork">SteamGridDB key</a> for covers, or they get a title card.</li>
-          <li>A Battle.net or Store game installed while Moonglass is open appears after your next game, or after <em>Rescan library now</em>.</li>
         </ul>
 
         <h3 id="stores">Turning a store off</h3>
@@ -425,7 +423,9 @@
           <li><strong>Steam's own pictures</strong> on your disk, for Steam games. No internet or key needed.</li>
           <li><strong>Epic's catalog</strong>, for Epic games on Windows. No key needed.</li>
           <li><strong>GOG's catalog</strong>, for GOG games. No key needed.</li>
+          <li><strong>Microsoft's catalog</strong>, for Microsoft Store and Xbox app games. No key needed.</li>
           <li><strong>SteamGridDB</strong>, for any game, if you entered a key.</li>
+          <li><strong>Battle.net's box art</strong>, for Battle.net games. No key needed. The background is made from the cover.</li>
           <li><strong>Game databases for emulated games</strong>: Switch icons and banners by the game's ID, and the libretro box-art collection for older systems. No key needed. Switch games are recognized by the ID in the file name, or from the games your Ryujinx-family emulator has already run.</li>
           <li><strong>A title card</strong> with the game's name on a color gradient, when nothing else is found.</li>
         </ol>
@@ -581,6 +581,7 @@
               <tr><th scope="row">Clips and screenshots</th><td>Off · the tools for your system. <strong>Xbox Game Bar</strong> on Windows, <strong>Off</strong> on Linux. See <a href="#capture">Clips and screenshots</a>.</td></tr>
               <tr><th scope="row">Saving clips</th><td>What the chosen tool needs.</td></tr>
               <tr><th scope="row">Stop waiting for a game after</th><td>1 minute · <strong>3 minutes</strong> · 5 minutes · 10 minutes</td></tr>
+              <tr><th scope="row">Programs that are not the game</th><td>Helpers that keep running after a game closes, by file name (for example <code>Updater.exe</code>). Crash reporters and installers are left out already.</td></tr>
               <tr><th scope="row">First-time setup</th><td>Run <a href="#setup">setup</a> again.</td></tr>
               <tr><th scope="row">Logs</th><td>Where the log files are.</td></tr>
               <tr><th scope="row">Version</th><td>The Moonglass version.</td></tr>
@@ -599,7 +600,7 @@
         <h2>Typing and picking files</h2>
 
         <h3>On-screen keyboard</h3>
-        <p>Appears at the bottom of the screen for search and every text field (keys, arguments, process names, file types, platform names). Its last row has the characters arguments and paths need: <code>{ } " / \ : _ = + @</code>.</p>
+        <p>Appears at the bottom of the screen for search and every text field (keys, arguments, program names, file types, platform names). Its last row has the characters arguments and paths need: <code>{ } " / \ : _ = + @</code>.</p>
         <div class="table-wrap flush">
           <table>
             <thead><tr><th scope="col">Action</th><th scope="col">Controller</th><th scope="col">Keyboard</th></tr></thead>
@@ -658,7 +659,7 @@
             <tbody>
               <tr><th scope="row"><code>list [--filter &lt;filter&gt;] [--search &lt;text&gt;]</code></th><td>Scan, then list games in shelf order. Filters: all, recent, favorites, steam, epic, gog, battlenet, msstore, apps, emulators.</td></tr>
               <tr><th scope="row"><code>scan</code></th><td>Scan and report what changed.</td></tr>
-              <tr><th scope="row"><code>launch &lt;game&gt; [--epic-fallback] [--give-up &lt;secs&gt;]</code></th><td>Start a game and report each step until it closes.</td></tr>
+              <tr><th scope="row"><code>launch &lt;game&gt; [--give-up &lt;secs&gt;]</code></th><td>Start a game and report each step until it closes.</td></tr>
               <tr><th scope="row"><code>add-exe &lt;path&gt; [title]</code></th><td>Add a program.</td></tr>
               <tr><th scope="row"><code>add-emulator &lt;id&gt; &lt;name&gt; &lt;program&gt; &lt;arguments&gt; &lt;extensions&gt; [folder-marker]</code></th><td>Add an emulator profile.</td></tr>
               <tr><th scope="row"><code>add-rom-dir &lt;path&gt; &lt;emulator-id&gt; &lt;platform&gt; [--flat]</code></th><td>Add a ROM folder (<code>--flat</code>: no subfolders).</td></tr>
@@ -700,6 +701,9 @@
           <dt>The game started but Moonglass is still on <em>Launching</em>.</dt>
           <dd>Same fix: set <em>Process to watch</em>. You can cancel with <kbd>B</kbd> once <em>Still waiting…</em> appears.</dd>
 
+          <dt>I closed the game, but Moonglass says I'm still playing.</dt>
+          <dd>A helper program of the game is still running. Add its file name in <em>Settings → System → Programs that are not the game</em>; it counts from the next time you play.</dd>
+
           <dt>Moonglass doesn't come back to the front after a game.</dt>
           <dd>Use the return combination, Alt-Tab, or click it in the taskbar. On Linux under Wayland, the desktop may refuse; a notification tells you how to return.</dd>
 
@@ -719,7 +723,7 @@
           <dd>Open its options and choose <em>Not a game (a tool): leave it out</em>.</dd>
 
           <dt>An Epic game won't start.</dt>
-          <dd>A few titles need Epic's longer launch form. Try <code>moonglass launch &lt;game&gt; --epic-fallback</code>.</dd>
+          <dd>Start it once from the Epic Games Launcher: it may be waiting for an update, a sign-in or an agreement.</dd>
 
           <dt>A Steam, Epic or Windows window needs a mouse.</dt>
           <dd>Prompts owned by other programs (license agreements, cloud-save conflicts, administrator prompts) can't be controlled by Moonglass. Use a mouse or keyboard, then return with the combination.</dd>

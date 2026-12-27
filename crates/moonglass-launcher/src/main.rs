@@ -38,7 +38,7 @@ USAGE:
     moonglass                            open the carousel (MOONGLASS_WINDOWED=1 for a window)
     moonglass list [--filter <pill>] [--search <text>]
     moonglass scan
-    moonglass launch <id|number> [--epic-fallback] [--give-up <secs>]
+    moonglass launch <id|number> [--give-up <secs>]
     moonglass add-exe <path> [title]
     moonglass add-emulator <id> <name> <executable> <template> <extensions> [folder-marker]
     moonglass add-rom-dir <path> <emulator-id> <platform> [--flat]
@@ -291,8 +291,7 @@ async fn commands(db: &Db, paths: &AppPaths, cmd: &str, rest: &[String]) -> anyh
                 timing.give_up_after = Duration::from_secs(s.parse().context("--give-up")?);
             }
             let dismiss = prefs(&db).await?.dismiss_launcher_window;
-            let fallback = rest.iter().any(|a| a == "--epic-fallback");
-            launch::run_to_completion(&db, &game, timing, fallback, dismiss).await?;
+            launch::run_to_completion(&db, &game, timing, dismiss).await?;
             // Spec 5.1: rescan when Moonglass resumes after a game exits.
             library::scan_all(&db, now_unix()).await?;
         }
@@ -502,7 +501,8 @@ async fn commands(db: &Db, paths: &AppPaths, cmd: &str, rest: &[String]) -> anyh
             };
             println!("Watching {} (AppID {app_id}) for {secs}s. Start and quit the game from Steam or Moonglass.", game.title);
             println!("time   registry  processes  agree");
-            let mut watcher = moonglass_platform::ProcessWatcher::new(&[]);
+            let mut watcher =
+                moonglass_platform::ProcessWatcher::new(&launch::ignored_programs(&db).await);
             let (mut agree, mut total) = (0u32, 0u32);
             for t in 0..secs {
                 watcher.refresh();

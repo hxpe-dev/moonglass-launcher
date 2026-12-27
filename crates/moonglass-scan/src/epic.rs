@@ -44,12 +44,20 @@ impl ItemManifest {
             && !self.is_incomplete_install
     }
 
-    /// Fallback for titles that do not launch from the bare `AppName`.
-    pub fn fallback_launch_uri(&self) -> String {
-        format!(
-            "com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true",
-            self.catalog_namespace, self.catalog_item_id, self.app_name
-        )
+    /// The link Epic's own shortcuts start the game with. `None` when the
+    /// manifest lacks an ID it needs.
+    pub fn launch_uri(&self) -> Option<String> {
+        let ids = [
+            &self.catalog_namespace,
+            &self.catalog_item_id,
+            &self.app_name,
+        ];
+        ids.iter().all(|i| !i.trim().is_empty()).then(|| {
+            format!(
+                "com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true",
+                self.catalog_namespace, self.catalog_item_id, self.app_name
+            )
+        })
     }
 }
 
@@ -71,7 +79,7 @@ fn read_manifests(dir: &Path) -> Result<Vec<ItemManifest>, ScanError> {
     Ok(out)
 }
 
-/// Finds one game's manifest, for the namespaced launch fallback.
+/// Finds one game's manifest, for its launch link.
 pub fn find_manifest(dir: &Path, app_name: &str) -> Result<Option<ItemManifest>, ScanError> {
     Ok(read_manifests(dir)?
         .into_iter()
@@ -190,8 +198,13 @@ mod tests {
         .unwrap();
         let m = find_manifest(tmp.path(), "Kestrel").unwrap().unwrap();
         assert_eq!(
-            m.fallback_launch_uri(),
-            "com.epicgames.launcher://apps/ns1%3Aitem1%3AKestrel?action=launch&silent=true"
+            m.launch_uri().as_deref(),
+            Some("com.epicgames.launcher://apps/ns1%3Aitem1%3AKestrel?action=launch&silent=true")
         );
+        let m = ItemManifest {
+            catalog_item_id: String::new(),
+            ..m
+        };
+        assert_eq!(m.launch_uri(), None);
     }
 }

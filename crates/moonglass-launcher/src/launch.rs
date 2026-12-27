@@ -10,6 +10,40 @@ use moonglass_core::{Game, Source};
 use moonglass_db::Db;
 use moonglass_platform::{GameMatcher, Launcher, ProcessWatcher, TrackedChild};
 
+/// Setting: programs that are never the game, besides the built-in list
+/// (Settings → System). File names, as the player typed them.
+pub const SETTING_IGNORED_PROGRAMS: &str = "ignored_programs";
+
+pub async fn ignored_programs(db: &Db) -> Vec<String> {
+    db.setting(SETTING_IGNORED_PROGRAMS)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The file name of a program typed or pasted by the player: quotes and
+/// folders are left out, and on Windows a bare name gets its `.exe`.
+/// `None` when nothing is left.
+pub fn program_name(text: &str) -> Option<String> {
+    let name = text
+        .trim()
+        .trim_matches('"')
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+    let exe = std::env::consts::EXE_SUFFIX;
+    let has = name.to_lowercase().ends_with(exe);
+    Some(if has {
+        name.to_string()
+    } else {
+        format!("{name}{exe}")
+    })
+}
+
 /// How a started game is recognized while it runs.
 pub struct Running {
     pub child: Option<TrackedChild>,
@@ -64,12 +98,7 @@ pub struct SteamJoin {
 
 /// Starts `game` (or joins `join`, for a Steam game) and says how to watch
 /// it.
-pub async fn start(
-    db: &Db,
-    game: &Game,
-    epic_fallback: bool,
-    join: Option<&SteamJoin>,
-) -> anyhow::Result<Running> {
+pub async fn start(db: &Db, game: &Game, join: Option<&SteamJoin>) -> anyhow::Result<Running> {
     let override_matcher = game
         .watch_process
         .as_deref()
@@ -103,14 +132,20 @@ pub async fn start(
                 .ok_or_else(|| anyhow!("Epic game without AppName"))?;
             let source = moonglass_platform::epic_source()
                 .ok_or_else(|| anyhow!("Epic is not available"))?;
-            let fallback = match (&source, epic_fallback) {
-                (moonglass_platform::EpicSource::EpicManifests(dir), true) => {
-                    moonglass_scan::epic::find_manifest(dir, app_name)?
-                        .map(|m| m.fallback_launch_uri())
+            // Epic's own link, from the manifest: some titles do not start
+            // from the bare AppName, which is used when there is no link.
+            let uri = match &source {
+                moonglass_platform::EpicSource::EpicManifests(dir) => {
+                    moonglass_scan::epic::find_manifest(dir, app_name)
+                        .unwrap_or_else(|e| {
+                            tracing::warn!(app_name, error = %e, "Epic manifest unreadable");
+                            None
+                        })
+                        .and_then(|m| m.launch_uri())
                 }
-                _ => None,
+                moonglass_platform::EpicSource::Heroic { .. } => None,
             };
-            moonglass_platform::launch_epic(&source, app_name, fallback.as_deref())?;
+            moonglass_platform::launch_epic(&source, app_name, uri.as_deref())?;
             let install_dir = game
                 .install_dir
                 .clone()
@@ -293,7 +328,6 @@ pub async fn run_to_completion(
     db: &Db,
     game: &Game,
     timing: Timing,
-    epic_fallback: bool,
     dismiss_launcher: bool,
 ) -> anyhow::Result<Option<Duration>> {
     let origin = Instant::now();
@@ -301,17 +335,20 @@ pub async fn run_to_completion(
     for e in lc.launch(origin.elapsed()) {
         report(game, e);
     }
-    let mut running = match start(db, game, epic_fallback, None).await {
+    let mut running = match start(db, game, None).await {
         Ok(r) => r,
         Err(e) => {
             lc.cancel();
             bail!("could not start {}: {e:#}", game.title);
         }
     };
-    let mut watcher = ProcessWatcher::new(&[]);
+    let mut watcher = ProcessWatcher::new(&ignored_programs(db).await);
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let child_alive = running.child.as_mut().is_some_and(TrackedChild::is_alive);
+        let child_alive = running
+            .child
+            .as_mut()
+            .is_some_and(|c| c.is_playing(&watcher));
         let matched = match &running.matcher {
             Some(m) => {
                 watcher.refresh();
@@ -372,6 +409,21 @@ fn report(game: &Game, e: Effect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_names() {
+        let exe = std::env::consts::EXE_SUFFIX;
+        let updater = format!("Updater{exe}");
+        assert_eq!(program_name(" Updater "), Some(updater.clone()));
+        assert_eq!(program_name(&updater), Some(updater.clone()));
+        assert_eq!(
+            program_name(&format!("\"C:\\Games\\Some Game\\{updater}\"")),
+            Some(updater.clone())
+        );
+        assert_eq!(program_name(&format!("/opt/game/{updater}")), Some(updater));
+        assert_eq!(program_name("  "), None);
+        assert_eq!(program_name("C:\\Games\\"), None);
+    }
 
     #[test]
     fn rom_command_line() {

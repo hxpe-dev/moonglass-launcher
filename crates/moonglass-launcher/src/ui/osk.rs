@@ -1,5 +1,6 @@
 //! On-screen keyboard (spec 5.5): used for search and the few text fields
 //! (the SteamGridDB and Steam keys, launch arguments, process to watch,
+//! programs to ignore,
 //! emulator arguments and file types, a ROM folder's platform name). A
 //! physical keyboard types into the same fields.
 //!
@@ -48,6 +49,8 @@ pub enum TextTarget {
     SteamApiKey,
     LaunchArgs(GameId),
     WatchProcess(GameId),
+    /// A program that is not the game (Settings → System).
+    IgnoredProgram,
     /// By emulator profile ID.
     EmulatorArguments(String),
     EmulatorFileTypes(String),
@@ -66,6 +69,7 @@ impl TextTarget {
             TextTarget::SteamApiKey => "Steam Web API key (steamcommunity.com/dev/apikey)",
             TextTarget::LaunchArgs(_) => "Launch arguments",
             TextTarget::WatchProcess(_) => "Process to watch (for example Game.exe)",
+            TextTarget::IgnoredProgram => "Program to ignore (for example Updater.exe)",
             TextTarget::EmulatorArguments(_) => "Arguments ({rom} is the game's file)",
             TextTarget::EmulatorFileTypes(_) => "File types (for example .iso,.rvz)",
             TextTarget::RomPlatform { .. } => "Platform name (for example GameCube)",

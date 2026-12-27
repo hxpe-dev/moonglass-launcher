@@ -1,7 +1,7 @@
 //! Windows implementation of the platform layer.
 
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -13,14 +13,18 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    QueryInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JobObjectBasicProcessIdList, QueryInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteKeyValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteKeyValueW, RegEnumKeyExW, RegGetValueW, RegNotifyChangeKeyValue,
+    RegOpenKeyExW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    CreateEventW, CreateMutexW, OpenEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent,
+    WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Shell::{SHLoadIndirectString, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -280,7 +284,13 @@ pub fn battlenet_source() -> Option<BattleNetSource> {
         })
         .collect();
     let client = battlenet_client();
-    (!games.is_empty() || client.is_some()).then_some(BattleNetSource { games, client })
+    let program_data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+    let aggregate = PathBuf::from(program_data).join(r"Battle.net\Agent\aggregate.json");
+    (!games.is_empty() || client.is_some()).then_some(BattleNetSource {
+        games,
+        client,
+        aggregate,
+    })
 }
 
 /// Resolves an `@{Package?ms-resource://…}` display name. Plain names are
@@ -300,15 +310,16 @@ fn resolve_indirect(s: &str) -> String {
     }
 }
 
+const PACKAGES_KEY: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+
 /// The packages registered for the current user, from the AppX
 /// repository in the registry: their full name, display name and folder.
 pub fn msstore_packages() -> Option<Vec<StorePackage>> {
-    const REPO: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
     Some(
-        reg_subkeys(HKEY_CURRENT_USER, REPO)
+        reg_subkeys(HKEY_CURRENT_USER, PACKAGES_KEY)
             .into_iter()
             .filter_map(|full_name| {
-                let key = format!(r"{REPO}\{full_name}");
+                let key = format!(r"{PACKAGES_KEY}\{full_name}");
                 let root = reg_get_string_in(HKEY_CURRENT_USER, &key, "PackageRootFolder")?;
                 if !Path::new(&root).is_dir() {
                     return None;
@@ -324,6 +335,169 @@ pub fn msstore_packages() -> Option<Vec<StorePackage>> {
             })
             .collect(),
     )
+}
+
+// ------------------------------------------------------ registry watching
+
+/// How long the registry must be quiet before it is read again: an
+/// installer writes its keys one by one.
+const REGISTRY_SETTLE_MS: u32 = 3000;
+
+/// A key to watch with everything below it. It may not exist yet.
+struct WatchedKey {
+    root: HKEY,
+    path: String,
+    event: HANDLE,
+    /// The open key, once it exists and is being watched.
+    key: Option<HKEY>,
+}
+
+impl WatchedKey {
+    fn new(root: HKEY, path: &str) -> Option<Self> {
+        let event = unsafe { CreateEventW(None, false, false, None) }
+            .map_err(|e| tracing::warn!(error = %e, "cannot watch the registry"))
+            .ok()?;
+        Some(Self {
+            root,
+            path: path.to_string(),
+            event,
+            key: None,
+        })
+    }
+
+    /// Asks for the next change (each request reports one). Opens the key
+    /// if needed; a missing key is tried again after any other change.
+    fn arm(&mut self) {
+        // A second try covers a key that was deleted and made again.
+        for _ in 0..2 {
+            if self.key.is_none() {
+                let path = HSTRING::from(self.path.as_str());
+                let mut key = HKEY::default();
+                if unsafe { RegOpenKeyExW(self.root, &path, None, KEY_READ, &mut key) }
+                    != ERROR_SUCCESS
+                {
+                    return;
+                }
+                self.key = Some(key);
+            }
+            let Some(key) = self.key else { return };
+            let filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
+            let rc = unsafe { RegNotifyChangeKeyValue(key, true, filter, Some(self.event), true) };
+            if rc == ERROR_SUCCESS {
+                return;
+            }
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+            self.key = None;
+        }
+    }
+}
+
+impl Drop for WatchedKey {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(key) = self.key {
+                let _ = RegCloseKey(key);
+            }
+            let _ = CloseHandle(self.event);
+        }
+    }
+}
+
+/// What the registry says is installed, to tell a game from any other
+/// program that comes or goes.
+fn registry_games() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(GogSource::Registry { games, .. }) = gog_source() {
+        out.extend(games.iter().map(|g| format!("{g:?}")));
+    }
+    if let Some(s) = battlenet_source() {
+        out.extend(s.games.iter().map(|g| format!("{g:?}")));
+    }
+    out.extend(
+        reg_subkeys(HKEY_CURRENT_USER, PACKAGES_KEY)
+            .into_iter()
+            .filter(|name| {
+                let key = format!(r"{PACKAGES_KEY}\{name}");
+                reg_get_string_in(HKEY_CURRENT_USER, &key, "PackageRootFolder")
+                    .is_some_and(|r| Path::new(&r).join("MicrosoftGame.config").is_file())
+            }),
+    );
+    out.sort();
+    out.dedup();
+    out
+}
+
+pub fn watch_registry_games(on_change: impl Fn() + Send + 'static) {
+    let started = std::thread::Builder::new()
+        .name("moonglass-registry".into())
+        .spawn(move || {
+            // GOG's installers and Battle.net also add an uninstall entry,
+            // which is what wakes this up when GOG's own key is still to
+            // be made.
+            let keys = UNINSTALL_KEYS
+                .iter()
+                .map(|k| (HKEY_LOCAL_MACHINE, *k))
+                .chain([
+                    (HKEY_LOCAL_MACHINE, GOG_KEY),
+                    (HKEY_CURRENT_USER, PACKAGES_KEY),
+                ])
+                .filter_map(|(root, path)| WatchedKey::new(root, path))
+                .collect();
+            watch_keys(keys, registry_games, || {
+                on_change();
+                true
+            });
+        });
+    if let Err(e) = started {
+        tracing::warn!(error = %e, "cannot watch the registry");
+    }
+}
+
+/// Runs `on_change` whenever `read` gives something new after a change in
+/// `keys`, until it returns false.
+fn watch_keys<T: PartialEq>(
+    mut keys: Vec<WatchedKey>,
+    read: impl Fn() -> T,
+    on_change: impl Fn() -> bool,
+) {
+    let events: Vec<HANDLE> = keys.iter().map(|k| k.event).collect();
+    if events.is_empty() {
+        return;
+    }
+    // Watching starts before the first read, so nothing falls in between.
+    keys.iter_mut().for_each(WatchedKey::arm);
+    let mut known = read();
+    loop {
+        let mut wait = INFINITE;
+        loop {
+            let hit = unsafe { WaitForMultipleObjects(&events, false, wait) }
+                .0
+                .wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if hit >= keys.len() {
+                // Quiet again, or (while waiting without a limit) an error.
+                if wait == INFINITE {
+                    return tracing::warn!("stopped watching the registry");
+                }
+                break;
+            }
+            // The key that changed, and any that did not exist before.
+            for (i, k) in keys.iter_mut().enumerate() {
+                if i == hit || k.key.is_none() {
+                    k.arm();
+                }
+            }
+            wait = REGISTRY_SETTLE_MS;
+        }
+        let now = read();
+        if now != known {
+            known = now;
+            if !on_change() {
+                return;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- launching
@@ -378,9 +552,9 @@ pub fn launch_steam(app_id: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub fn launch_epic(source: &EpicSource, app_name: &str, fallback_uri: Option<&str>) -> Result<()> {
+pub fn launch_epic(source: &EpicSource, app_name: &str, uri: Option<&str>) -> Result<()> {
     match source {
-        EpicSource::EpicManifests(_) => match fallback_uri {
+        EpicSource::EpicManifests(_) => match uri {
             Some(uri) => open_uri(uri),
             None => open_uri(&format!(
                 "com.epicgames.launcher://apps/{app_name}?action=launch&silent=true"
@@ -425,6 +599,25 @@ pub fn launch_battlenet(client: &Path, code: &str) -> Result<()> {
 
 pub fn launch_msstore(aumid: &str) -> Result<()> {
     open_uri(&format!(r"shell:AppsFolder\{aumid}"))
+}
+
+/// The file name of a running process's program.
+fn program_of(pid: u32) -> Option<OsString> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let read = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        read.ok()?;
+    }
+    let path = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+    path.file_name().map(OsStr::to_os_string)
 }
 
 /// A child process inside a Job Object. The job is not kill-on-close, so a
@@ -494,6 +687,50 @@ impl Tracked {
             Some(n) => n > 0,
             None => direct_alive,
         }
+    }
+
+    /// Whether the program itself, not something it started, still runs.
+    pub fn leader_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// The file names of the job's running programs; an unreadable one is
+    /// empty. `None` when they cannot be listed.
+    pub fn member_names(&self) -> Option<Vec<OsString>> {
+        const MAX: usize = 256;
+        /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for `MAX` processes.
+        #[repr(C)]
+        struct List {
+            assigned: u32,
+            listed: u32,
+            ids: [usize; MAX],
+        }
+        if !self.in_job {
+            return None;
+        }
+        let mut list = List {
+            assigned: 0,
+            listed: 0,
+            ids: [0; MAX],
+        };
+        // Fails when there are more than `MAX`.
+        unsafe {
+            QueryInformationJobObject(
+                Some(self.job),
+                JobObjectBasicProcessIdList,
+                (&mut list as *mut List).cast(),
+                std::mem::size_of::<List>() as u32,
+                None,
+            )
+        }
+        .ok()?;
+        let n = (list.listed as usize).min(MAX);
+        Some(
+            list.ids[..n]
+                .iter()
+                .map(|&pid| program_of(pid as u32).unwrap_or_default())
+                .collect(),
+        )
     }
 
     pub fn terminate(&mut self) -> Result<()> {
@@ -1783,5 +2020,74 @@ pub mod hotkey {
             assert!(wait_holding(&hotkey, false), "unregistered after the game");
             assert!(combination_is_free(), "released after the game");
         }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows::Win32::System::Registry::RegDeleteTreeW;
+
+    fn set(path: &str, name: &str, value: &str) {
+        let data = wide(OsStr::new(value));
+        let rc = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(path),
+                &HSTRING::from(name),
+                REG_SZ.0,
+                Some(data.as_ptr().cast()),
+                (data.len() * 2) as u32,
+            )
+        };
+        assert_eq!(rc, ERROR_SUCCESS);
+    }
+
+    /// Deletes the test's key even when it fails.
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(self.0.as_str())) };
+        }
+    }
+
+    /// As when GOG's first game is installed: its key does not exist until
+    /// then, and another watched key wakes the watcher up.
+    #[test]
+    fn a_game_added_to_the_registry_is_noticed_once() {
+        let base = format!(r"Software\MoonglassTest-{}", std::process::id());
+        let _cleanup = Cleanup(base.clone());
+        let (programs, games) = (format!(r"{base}\Programs"), format!(r"{base}\Games"));
+        set(&programs, "x", "1");
+
+        let (tx, rx) = mpsc::channel();
+        let (p, g) = (programs.clone(), games.clone());
+        std::thread::spawn(move || {
+            let keys = vec![
+                WatchedKey::new(HKEY_CURRENT_USER, &p).unwrap(),
+                WatchedKey::new(HKEY_CURRENT_USER, &g).unwrap(),
+            ];
+            watch_keys(
+                keys,
+                || reg_subkeys(HKEY_CURRENT_USER, &g),
+                || tx.send(()).is_ok(),
+            );
+        });
+        std::thread::sleep(Duration::from_millis(500));
+
+        let quiet = Duration::from_millis(u64::from(REGISTRY_SETTLE_MS) + 1500);
+        set(&format!(r"{programs}\Some App"), "name", "not a game");
+        assert!(rx.recv_timeout(quiet).is_err(), "not a game");
+
+        set(&format!(r"{games}\1"), "name", "a");
+        set(&format!(r"{programs}\1"), "name", "a");
+        rx.recv_timeout(quiet).expect("the first game");
+        assert!(rx.recv_timeout(quiet).is_err(), "told once");
+
+        // The key exists now, so it is watched itself.
+        set(&format!(r"{games}\2"), "name", "b");
+        rx.recv_timeout(quiet).expect("the second game");
     }
 }

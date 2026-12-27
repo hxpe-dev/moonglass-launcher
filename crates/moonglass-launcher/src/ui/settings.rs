@@ -92,6 +92,7 @@ pub enum Item {
     Capture,
     CaptureInfo,
     LaunchTimeout,
+    IgnoredPrograms,
     RunSetup,
     Logs,
     Version,
@@ -174,6 +175,7 @@ pub fn items(section: Section, emulators: usize) -> Vec<Item> {
             Item::Capture,
             Item::CaptureInfo,
             Item::LaunchTimeout,
+            Item::IgnoredPrograms,
             Item::RunSetup,
             Item::Logs,
             Item::Version,
@@ -238,6 +240,7 @@ impl Item {
             | Item::SgdbKey
             | Item::RefreshArt
             | Item::Music
+            | Item::IgnoredPrograms
             | Item::RunSetup
             | Item::Updates
             | Item::WhatsNew
@@ -299,6 +302,7 @@ impl Item {
             Item::Capture => "Clips and screenshots",
             Item::CaptureInfo => "Saving clips",
             Item::LaunchTimeout => "Stop waiting for a game after",
+            Item::IgnoredPrograms => "Programs that are not the game",
             Item::RunSetup => "First-time setup",
             Item::Logs => "Logs",
             Item::Version => "Version",
@@ -328,6 +332,8 @@ pub struct SettingsInfo {
     pub steam_folder: String,
     /// The Steam apps marked as not games, as their row shows them.
     pub steam_ignored: String,
+    /// The programs never taken for a game, as their row shows them.
+    pub ignored_programs: String,
     /// What the friends feature last reported.
     pub friends: String,
     pub start_at_login: bool,
@@ -715,7 +721,7 @@ fn value(item: Item, prefs: &Prefs, info: &SettingsInfo) -> String {
         Item::FriendsInfo => info.friends.clone(),
         Item::RefreshArt => "Refresh".into(),
         Item::ArtInfo => {
-            "Steam's cache, Epic's catalog, GOG's catalog, SteamGridDB (with a key), Switch and retro game databases, then a placeholder".into()
+            "Your stores' own pictures, SteamGridDB (with a key), Switch and retro game databases, then a placeholder".into()
         }
         Item::StartAtLogin => on_off(info.start_at_login).into(),
         Item::DismissLauncher => on_off(prefs.dismiss_launcher_window).into(),
@@ -729,6 +735,7 @@ fn value(item: Item, prefs: &Prefs, info: &SettingsInfo) -> String {
                 restore_combo(info.family, prefs)
             }
         }
+        Item::IgnoredPrograms => info.ignored_programs.clone(),
         Item::RunSetup => "Open".into(),
         Item::Logs => info.logs.clone(),
         Item::Version => env!("CARGO_PKG_VERSION").into(),

@@ -290,6 +290,9 @@ pub struct BattleNetSource {
     pub games: Vec<BattleNetEntry>,
     /// `Battle.net.exe`, if Battle.net is installed.
     pub client: Option<PathBuf>,
+    /// Battle.net's own list of the installed games (`aggregate.json`),
+    /// which names their artwork. May not exist.
+    pub aggregate: PathBuf,
 }
 
 /// `None` when neither Battle.net nor any of its games is installed (always
@@ -313,6 +316,15 @@ pub struct StorePackage {
 /// of them are games is the scanner's call. `None` on Linux.
 pub fn msstore_packages() -> Option<Vec<StorePackage>> {
     imp::msstore_packages()
+}
+
+/// Calls `on_change` (on its own thread, until the program ends) each time
+/// a game appears in or leaves the parts of the Windows registry that list
+/// GOG, Battle.net and Microsoft Store games. Other programs being installed
+/// do not count. Sleeps in between. Does nothing on Linux, where Heroic's
+/// files are watched instead.
+pub fn watch_registry_games(on_change: impl Fn() + Send + 'static) {
+    imp::watch_registry_games(on_change)
 }
 
 /// A launcher client whose window Moonglass may dismiss after a game exits.
@@ -358,10 +370,11 @@ pub fn join_steam_lobby(app_id: &str, lobby: &str, friend: &str) -> Result<()> {
 }
 
 /// Starts an Epic game through the Epic client (Windows) or Heroic (Linux).
-/// `fallback` selects the namespaced URI form on Windows, for titles that
-/// do not launch from the bare `AppName`.
-pub fn launch_epic(source: &EpicSource, app_name: &str, fallback_uri: Option<&str>) -> Result<()> {
-    imp::launch_epic(source, app_name, fallback_uri)
+/// `uri` is the full launch link from the game's manifest, used on Windows;
+/// without it the game is started by its bare `AppName`, which some titles
+/// do not accept.
+pub fn launch_epic(source: &EpicSource, app_name: &str, uri: Option<&str>) -> Result<()> {
+    imp::launch_epic(source, app_name, uri)
 }
 
 /// Starts a GOG game through GOG Galaxy (Windows) or Heroic (Linux).
@@ -420,6 +433,17 @@ impl TrackedChild {
         self.inner.is_alive()
     }
 
+    /// Like [`is_alive`](Self::is_alive), but once the program itself has
+    /// ended, what it left running counts only if `watcher` does not leave
+    /// it out: a crash reporter or updater is not the game.
+    pub fn is_playing(&mut self, watcher: &ProcessWatcher) -> bool {
+        self.inner.is_alive()
+            && (self.inner.leader_alive()
+                || self.inner.member_names().is_none_or(|names| {
+                    names.is_empty() || names.iter().any(|n| !watcher.is_ignored(n))
+                }))
+    }
+
     /// Force quit: terminates the whole job or process group.
     pub fn terminate(&mut self) -> Result<()> {
         self.inner.terminate()
@@ -433,8 +457,8 @@ impl TrackedChild {
 // --------------------------------------------------------- game detection
 
 /// Helper processes never counted as "the game" (spec 5.3). Matched
-/// case-insensitively against the executable's file name. Users can extend
-/// this list.
+/// case-insensitively against the executable's file name. Settings →
+/// System can add to this list.
 pub const IGNORED_PROCESSES: &[&str] = &[
     "UnityCrashHandler64.exe",
     "UnityCrashHandler32.exe",
@@ -568,6 +592,13 @@ impl ProcessWatcher {
             }
         }
         n
+    }
+
+    /// Whether a program is left out by the built-in list.
+    pub fn ignored_by_default(name: &str) -> bool {
+        IGNORED_PROCESSES
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(name))
     }
 
     fn is_ignored(&self, name: &OsStr) -> bool {
@@ -1137,6 +1168,36 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         panic!("child still alive after terminate");
+    }
+
+    /// A program that ends and leaves a helper running: over when the
+    /// helper is on the ignore list, still going when it is not.
+    #[test]
+    fn an_ignored_helper_does_not_keep_a_game_going() {
+        #[cfg(windows)]
+        let (shell, args) = (
+            sleeper_program().with_file_name("cmd.exe"),
+            ["/c", "start", "/b", "ping", "-n", "30", "127.0.0.1"].map(String::from),
+        );
+        #[cfg(unix)]
+        let (shell, args) = (
+            PathBuf::from("/bin/sh"),
+            ["-c", "sleep 30 >/dev/null 2>&1 &"].map(String::from),
+        );
+        let mut game = TrackedChild::spawn(&shell, &args, None).unwrap();
+        for _ in 0..100 {
+            if !game.inner.leader_alive() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!game.inner.leader_alive(), "the program itself ended");
+        assert!(game.is_alive(), "its helper did not");
+        assert!(game.is_playing(&ProcessWatcher::new(&[])));
+        // `sleep` may be one program of a bundle (busybox, coreutils).
+        let ignored = ["PING.EXE", "conhost.exe", "sleep", "busybox", "coreutils"];
+        assert!(!game.is_playing(&ProcessWatcher::new(&ignored.map(String::from))));
+        game.terminate().unwrap();
     }
 
     #[test]

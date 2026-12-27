@@ -130,6 +130,8 @@ pub struct Loaded {
     steam_root_manual: Option<String>,
     /// Steam apps marked as not games.
     steam_ignored: Vec<u32>,
+    /// Programs never taken for a game, besides the built-in list.
+    ignored_programs: Vec<String>,
     /// The background music folder, if one was chosen.
     music_folder: Option<String>,
     /// Stores whose client is on this computer.
@@ -183,6 +185,7 @@ impl Loaded {
                 .ok()
                 .flatten()
                 .unwrap_or_default(),
+            ignored_programs: launch::ignored_programs(db).await,
             music_folder: db
                 .setting::<String>(SETTING_MUSIC_FOLDER)
                 .await
@@ -515,6 +518,8 @@ pub struct LauncherView {
     /// Stores found on this computer (their client, or installed games).
     stores_found: Vec<Source>,
     steam_ignored: Vec<u32>,
+    /// Programs never taken for a game, besides the built-in list.
+    ignored_programs: Vec<String>,
     sgdb_key_set: bool,
     start_at_login: bool,
 
@@ -771,6 +776,7 @@ impl LauncherView {
             store_clients: loaded.store_clients,
             stores_found: Vec::new(),
             steam_ignored: loaded.steam_ignored,
+            ignored_programs: loaded.ignored_programs,
             sgdb_key_set: loaded.sgdb_key_set,
             start_at_login: moonglass_platform::start_at_login().unwrap_or(false),
             audio: {
@@ -2195,6 +2201,7 @@ impl LauncherView {
                 self.set_modal(Modal::None);
                 self.clear_search();
             }
+            (OskResult::Cancel, TextTarget::IgnoredProgram) => self.open_ignored_programs_menu(),
             (OskResult::Cancel, _) => {
                 self.set_modal(Modal::None);
                 // Back to the emulator's menu the field was opened from.
@@ -2254,6 +2261,7 @@ impl LauncherView {
         let text = text.trim().to_string();
         match target {
             TextTarget::Search => {}
+            TextTarget::IgnoredProgram => self.add_ignored_program(&text),
             TextTarget::EmulatorArguments(ref id) => self.save_emulator_arguments(id, text),
             TextTarget::EmulatorFileTypes(ref id) => self.save_emulator_file_types(id, text),
             TextTarget::RomPlatform {
@@ -2712,6 +2720,62 @@ impl LauncherView {
         });
     }
 
+    // ------------------------------------- programs that are not the game
+
+    fn open_ignored_programs_menu(&mut self) {
+        let mut rows = vec![menu::MenuRow::new(
+            "Add a program…",
+            menu::MenuAction::AddIgnoredProgram,
+        )];
+        rows.extend(self.ignored_programs.iter().map(|p| {
+            menu::MenuRow::danger(
+                format!("Remove {p}"),
+                menu::MenuAction::RemoveIgnoredProgram(p.clone()),
+            )
+        }));
+        self.set_modal(Modal::Menu(Menu {
+            title: "Programs that are not the game".into(),
+            note: Some(
+                "For a helper that keeps running after a game closes, so Moonglass thinks you're still playing. Crash reporters and installers are left out already."
+                    .into(),
+            ),
+            rows,
+            selected: 0,
+            scroll: Default::default(),
+            armed: false,
+            emulator: None,
+            steam_accounts: false,
+        }));
+    }
+
+    fn add_ignored_program(&mut self, text: &str) {
+        if let Some(name) = launch::program_name(text) {
+            let known = ProcessWatcher::ignored_by_default(&name)
+                || self
+                    .ignored_programs
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&name));
+            if known {
+                self.toast = Some((format!("{name} is already left out"), Instant::now()));
+            } else {
+                self.ignored_programs.push(name);
+                return self.save_ignored_programs();
+            }
+        }
+        self.open_ignored_programs_menu();
+    }
+
+    /// Stores the list and shows it again. Applies from the next launch.
+    pub(super) fn save_ignored_programs(&mut self) {
+        let list = self.ignored_programs.clone();
+        self.db_task(move |db, _| async move {
+            db.set_setting(launch::SETTING_IGNORED_PROGRAMS, &list)
+                .await?;
+            Ok(None)
+        });
+        self.open_ignored_programs_menu();
+    }
+
     // ----------------------------------------------------------- settings
 
     fn open_settings(&mut self) {
@@ -2745,6 +2809,11 @@ impl LauncherView {
                 0 => "None · use a game's Options to add one".into(),
                 1 => "1 app · show…".into(),
                 n => format!("{n} apps · show…"),
+            },
+            ignored_programs: match self.ignored_programs.len() {
+                0 => "Add…".into(),
+                1 => "1 added · change…".into(),
+                n => format!("{n} added · change…"),
             },
             steam_account: match (&self.steam_switching, self.steam.active_account()) {
                 (Some(to), _) => format!("Switching to {to}…"),
@@ -2841,6 +2910,7 @@ impl LauncherView {
                 Item::SteamAccount => self.open_steam_accounts(cx),
                 Item::SteamFolder => self.open_steam_folder_menu(),
                 Item::SteamIgnored => self.open_steam_ignored_menu(cx),
+                Item::IgnoredPrograms => self.open_ignored_programs_menu(),
                 Item::RunSetup => {
                     if let Screen::Settings(st) = std::mem::replace(&mut self.screen, Screen::Home)
                     {
@@ -3095,8 +3165,9 @@ impl LauncherView {
 
         let db = self.backend.db.clone();
         let tx = self.tx.clone();
+        let ignored = self.ignored_programs.clone();
         self.backend.rt.spawn(async move {
-            match launch::start(&db, &game, false, join.as_ref()).await {
+            match launch::start(&db, &game, join.as_ref()).await {
                 Ok(r) => *running.lock().unwrap() = Some(r),
                 Err(e) => {
                     let _ = tx.unbounded_send(UiEvent::LaunchFailed {
@@ -3113,6 +3184,7 @@ impl LauncherView {
                 &stop_polling,
                 &stop_request,
                 &pids,
+                &ignored,
                 &tx,
             )
             .await;
@@ -3516,6 +3588,7 @@ enum OverlayButton {
 }
 
 /// Polls the game once per second (spec 5.3) and carries out Stop requests.
+#[allow(clippy::too_many_arguments)]
 async fn poll_game(
     session: u64,
     game: &Game,
@@ -3523,9 +3596,10 @@ async fn poll_game(
     stop_polling: &AtomicBool,
     stop_request: &AtomicU8,
     pids: &Mutex<Vec<u32>>,
+    ignored: &[String],
     tx: &UnboundedSender<UiEvent>,
 ) {
-    let mut watcher = ProcessWatcher::new(&[]);
+    let mut watcher = ProcessWatcher::new(ignored);
     let mut done_request = STOP_NONE;
     let steam_app = (game.source == Source::Steam)
         .then(|| game.source_id.clone())
@@ -3565,7 +3639,7 @@ async fn poll_game(
                     tracing::info!(game = %game.title, "force-stopped the game");
                 }
             }
-            let child = r.child.as_mut().is_some_and(TrackedChild::is_alive);
+            let child = r.child.as_mut().is_some_and(|c| c.is_playing(&watcher));
             let mut seen = r
                 .matcher
                 .as_ref()

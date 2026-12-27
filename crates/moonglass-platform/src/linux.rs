@@ -172,6 +172,8 @@ pub fn gog_source() -> Option<GogSource> {
     })
 }
 
+pub fn watch_registry_games(_on_change: impl Fn() + Send + 'static) {}
+
 pub fn battlenet_source() -> Option<BattleNetSource> {
     None
 }
@@ -252,7 +254,7 @@ fn launch_heroic(command: &[String], app_name: &str, runner: &str) -> Result<()>
     )))
 }
 
-pub fn launch_epic(source: &EpicSource, app_name: &str, _fallback_uri: Option<&str>) -> Result<()> {
+pub fn launch_epic(source: &EpicSource, app_name: &str, _uri: Option<&str>) -> Result<()> {
     match source {
         EpicSource::Heroic { command, .. } => launch_heroic(command, app_name, "legendary"),
         EpicSource::EpicManifests(_) => Err(PlatformError::Os(
@@ -305,6 +307,34 @@ impl Tracked {
         // Reap the leader so a zombie does not keep the group "alive".
         let _ = self.child.try_wait();
         test_kill_process_group(self.pgid).is_ok()
+    }
+
+    /// Whether the program itself, not something it started, still runs.
+    pub fn leader_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// The file names of the group's running programs; an unreadable one is
+    /// empty. `None` when they cannot be listed.
+    pub fn member_names(&self) -> Option<Vec<std::ffi::OsString>> {
+        let names = std::fs::read_dir("/proc")
+            .ok()?
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .and_then(|n| n.parse().ok())
+                    .and_then(Pid::from_raw)
+                    .is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(self.pgid))
+            })
+            .map(|e| {
+                std::fs::read_link(e.path().join("exe"))
+                    .ok()
+                    .and_then(|p| Some(p.file_name()?.to_os_string()))
+                    .unwrap_or_default()
+            })
+            .collect();
+        Some(names)
     }
 
     pub fn terminate(&mut self) -> Result<()> {

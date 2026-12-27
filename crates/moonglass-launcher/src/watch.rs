@@ -2,7 +2,8 @@
 //! manifests folder (or Heroic's config folders on Linux, Epic and GOG), and every ROM
 //! directory. Events are debounced by 2 seconds and collapsed into a single
 //! "rescan" signal. The watched folders follow the library: [`run`] brings
-//! them up to date when a ROM folder is added or removed.
+//! them up to date when a ROM folder is added or removed. On Windows, the
+//! registry keys that list GOG, Battle.net and Store games are watched too.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -92,8 +93,7 @@ pub async fn watch_targets(db: &Db) -> anyhow::Result<Vec<(PathBuf, RecursiveMod
         None => {}
     }
     // GOG on Windows, Battle.net and the Microsoft Store live in the
-    // registry, which is not watched: those games are found at startup,
-    // after each game and from Settings.
+    // registry, watched by `moonglass_platform::watch_registry_games`.
     if let Some(GogSource::Heroic { installed_json, .. }) = moonglass_platform::gog_source() {
         if let Some(dir) = installed_json.parent() {
             out.push((dir.to_path_buf(), RecursiveMode::NonRecursive));
@@ -121,6 +121,11 @@ where
 {
     // One signal is enough however many bursts came during a rescan.
     let files_changed = Arc::new(Notify::new());
+    let signal = files_changed.clone();
+    moonglass_platform::watch_registry_games(move || {
+        tracing::info!("a game was installed or removed");
+        signal.notify_one();
+    });
     let signal = files_changed.clone();
     let mut watcher = match start(move || signal.notify_one()) {
         Ok(w) => w,

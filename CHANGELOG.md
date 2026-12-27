@@ -12,8 +12,13 @@ tests fail for a version that has no part here.
 
 - New: with several Steam accounts on the computer, Moonglass asks who's playing before a Steam game starts, shows who is signed in, and switches account for you. Turn it off in Settings → Library.
 - New: Cemu preset for Wii U games, including games dumped as folders.
+- New: Battle.net and Microsoft Store games get their covers without a SteamGridDB key.
+- New: Settings → System → Programs that are not the game, for a helper that keeps running after a game closes.
+- Changed: GOG, Battle.net and Microsoft Store games installed or removed while Moonglass is open show up at once.
+- Changed: Epic games start with the same link Epic's own shortcuts use, which more games accept.
 - Changed: with several Steam accounts, the library shows the games any of them can play.
 - Fixed: switching Steam account no longer closes Steam while one of its games is running.
+- Fixed: a crash reporter or updater left running by a GOG game, an added program or an emulator no longer counts as playing.
 - Fixed: long error messages ran off the screen.
 
 ## 0.1.0-beta.4 (2026-12-27)

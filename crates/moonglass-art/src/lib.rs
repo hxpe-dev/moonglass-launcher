@@ -4,8 +4,10 @@
 //! 1. user override (handled by the caller: locked artwork is never replaced),
 //! 2. Steam's local library cache ([`steam_cache`]),
 //! 3. the Epic Games Launcher's local catalog, for Epic games ([`epic_catalog`]),
-//!    and GOG's public catalog, for GOG games ([`gog_catalog`]),
+//!    GOG's public catalog, for GOG games ([`gog_catalog`]), and Microsoft's
+//!    store catalog, for Microsoft Store games ([`msstore_catalog`]),
 //! 4. SteamGridDB, with the user's API key ([`steamgriddb`]),
+//!    then the box art Battle.net lists for its games ([`battlenet_list`]),
 //! 5. for emulated games, keyless game databases: Switch eShop images by
 //!    title ID, libretro box art for older systems ([`rom_art`]),
 //! 6. a generated placeholder ([`placeholder`]).
@@ -20,10 +22,12 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+pub mod battlenet_list;
 pub mod color;
 pub mod epic_catalog;
 pub mod gog_catalog;
 pub mod ingest;
+pub mod msstore_catalog;
 mod net;
 pub mod placeholder;
 pub mod rom_art;
@@ -52,8 +56,14 @@ pub enum ArtError {
     Api(String),
     #[error("GOG catalog: {0}")]
     Gog(String),
-    #[error("Epic catalog {path}: {message}")]
-    Catalog { path: PathBuf, message: String },
+    #[error("Microsoft Store catalog: {0}")]
+    MsStore(String),
+    #[error("{store} catalog {path}: {message}")]
+    Catalog {
+        store: &'static str,
+        path: PathBuf,
+        message: String,
+    },
 }
 
 /// The HTTP client used for artwork downloads.

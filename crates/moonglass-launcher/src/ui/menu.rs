@@ -1,6 +1,7 @@
 //! A small list menu shown over Settings or setup: the emulator presets, an
-//! emulator profile's actions, the Steam accounts, the Steam folder, and
-//! the Steam apps that are not games. Rows that remove something ask for a
+//! emulator profile's actions, the Steam accounts, the Steam folder,
+//! the Steam apps that are not games, and the programs that are not the
+//! game. Rows that remove something ask for a
 //! second press.
 
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, SharedString};
@@ -33,6 +34,10 @@ pub enum MenuAction {
     AutoSteamFolder,
     /// Count this Steam app as a game again.
     UnignoreSteamApp(u32),
+    /// Name a program that is not the game.
+    AddIgnoredProgram,
+    /// Let this program count as the game again.
+    RemoveIgnoredProgram(String),
     ChooseMusicFolder,
     NextTrack,
     MusicOff,

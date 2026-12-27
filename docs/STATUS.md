@@ -14,7 +14,7 @@ opens the carousel (or first-time setup on an empty library).
 | Launch, exit detection, focus return, Now Playing with Stop / Force stop | Done on Windows |
 | Notification when Moonglass cannot come back to the front | Done; Linux untested |
 | Restore hotkey (controller hold, `Ctrl+Alt+Home`), with its buttons and hold time in Settings | Done; the controller hold is untested |
-| Artwork: Steam's cache, Epic's catalog (Windows), GOG's catalog, SteamGridDB, Switch and libretro art for emulated games, placeholder | Done |
+| Artwork: Steam's cache, Epic's catalog (Windows), GOG's catalog, Microsoft's (Windows), SteamGridDB, Battle.net's box art, Switch and libretro art for emulated games, placeholder | Done |
 | Carousel, ambient lighting (including the motion blur background), card art fitting, startup animation, interface animations | Done |
 | Gamepad, keyboard and mouse, with hints that follow the device; hold Esc / B to exit | Done |
 | Search and on-screen keyboard | Done |
@@ -29,8 +29,11 @@ opens the carousel (or first-time setup on an empty library).
 | Steam account switcher, and the library limited to what the account can play (5.7) | Done on Windows; Linux untested |
 | "Who's playing?" before a Steam game, with several accounts (5.7) | Done; the switch before a game not yet tried with a real Steam restart |
 | Steam folder and "not a game" Steam apps in Settings | Done |
+| Programs that are not the game, in Settings | Done |
+| GOG, Battle.net and Microsoft Store games noticed when installed or removed (Windows) | Done; tried with simulated installs |
+| Epic games started with the link from their manifest | Done; not yet tried with Epic installed |
 | GOG games: GOG Galaxy and offline installers (Windows), Heroic (Linux), keyless artwork | Done; not yet tried with a real GOG install on either platform |
-| Battle.net and Microsoft Store / Xbox app games (Windows): found, started through Battle.net or Windows, watched by their folder | Done; found on a real install, not yet started from Moonglass |
+| Battle.net and Microsoft Store / Xbox app games (Windows): found, started through Battle.net or Windows, watched by their folder | Done; a Microsoft Store game (Minecraft) started and its end noticed. Battle.net gets the launch request, but it stopped at its sign-in, so a game start is still to be tried |
 | Steam's own playtime for the signed-in account, shown with Moonglass's (5.1) | Done on Windows |
 | Now Playing shows the time, controller battery and total playtime | Done |
 | Quick Menu on Now Playing: save a clip or screenshot through Xbox Game Bar, NVIDIA or AMD (Windows) or gpu-screen-recorder (Linux), the game's own volume, Stop (5.8) | Done on Windows, tried with a game; Linux untested |
@@ -65,13 +68,10 @@ frame-time tool. Linux has not been measured.
   `moonglass steam-signal <game>` while playing).
 * Linux: the keyboard restore hotkey, the X11 launcher-window close request,
   and Epic artwork without a SteamGridDB key.
-* Extra helper processes to ignore can be stored but not edited in Settings.
-* Epic's namespaced-URI fallback is manual (`moonglass launch --epic-fallback`).
 * The CPU target while a game runs needs a change in GPUI (spec 9).
 * GOG with a real install: Galaxy's `/command=runGame` launch, the Galaxy
   window title used to send it to the tray ("GOG Galaxy"), and Heroic's GOG
-  files. GOG games installed while Moonglass runs on Windows appear after the
-  next game or a rescan (the registry is not watched).
+  files.
 * Epic, GOG, Battle.net and Microsoft Store playtime is not imported: they
   keep it on their servers only.
 * Battle.net games start from a table of Battle.net's product codes; a game
@@ -79,5 +79,6 @@ frame-time tool. Linux has not been measured.
   through Battle.net and Battle.net's window title ("Battle.net"), used to
   send it to the tray, have not been tried yet.
 * Only Store games built with Microsoft's game kit (`MicrosoftGame.config`)
-  are found; older UWP games are not. Store and Battle.net games have no
-  keyless artwork: they use SteamGridDB (with a key) or the placeholder.
+  are found; older UWP games are not.
+* Battle.net games have a keyless cover but no keyless background: without a
+  SteamGridDB key the cover is used for both.
