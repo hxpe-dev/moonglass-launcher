@@ -14,6 +14,7 @@ use crate::{net, ArtError, FoundArt};
 
 const NLIB: &str = "https://api.nlib.cc/nx";
 const LIBRETRO: &str = "https://thumbnails.libretro.com";
+const WII_U: &str = "Nintendo - Wii U";
 
 /// A game's 16-hex-digit Switch title ID from `[tags]` in its file name.
 /// Only base games (ending in `000`) count; updates and add-ons have their
@@ -87,6 +88,9 @@ pub fn libretro_systems(file: &Path, emulator: &str) -> &'static [&'static str] 
     if emu.contains("duckstation") {
         return &[PS1];
     }
+    if emu.contains("cemu") {
+        return &[WII_U];
+    }
     if emu.contains("dolphin") {
         return match ext.as_str() {
             "wbfs" | "wad" => &[WII],
@@ -108,6 +112,7 @@ pub fn libretro_systems(file: &Path, emulator: &str) -> &'static [&'static str] 
         "pce" => &["NEC - PC Engine - TurboGrafx 16"],
         "gcm" | "gcz" | "rvz" | "ciso" => &[GC, WII],
         "wbfs" | "wad" => &[WII],
+        "wua" | "wud" | "wux" | "wuhb" | "rpx" => &[WII_U],
         "cue" | "chd" | "m3u" | "pbp" => &[PS1, PS2],
         "cso" => &["Sony - PlayStation Portable", PS2],
         "iso" => &[PS2, GC, WII],
@@ -150,6 +155,12 @@ pub async fn fetch_libretro(
     let mut out = FoundArt::default();
     let names = candidate_names(file_stem, title);
     for system in systems {
+        let mut names = names.clone();
+        if *system == WII_U {
+            // Most Wii U dumps are named with their languages.
+            names.push(format!("{title} (USA) (En,Fr,Es)"));
+            names.push(format!("{title} (Europe) (En,Fr,De,Es,It)"));
+        }
         for name in &names {
             let url = format!(
                 "{LIBRETRO}/{}/Named_Boxarts/{}.png",
@@ -239,6 +250,10 @@ mod tests {
         assert_eq!(
             libretro_systems(Path::new("a.iso"), "PCSX2"),
             ["Sony - PlayStation 2"]
+        );
+        assert_eq!(
+            libretro_systems(Path::new("a.iso"), "Cemu"),
+            ["Nintendo - Wii U"]
         );
         assert!(libretro_systems(Path::new("a.zip"), "RetroArch").is_empty());
         assert!(is_switch(Path::new("a.nsp"), "Another emulator"));

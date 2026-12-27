@@ -7,9 +7,12 @@
 //!   no entry of its own to stand for the files;
 //! * folder-based games are found by the profile's marker, a path relative
 //!   to the game folder (`PS3_GAME/USRDIR/EBOOT.BIN` for RPCS3). The folder
-//!   becomes the entry and is not searched further.
+//!   becomes the entry and is not searched further;
+//! * a Wii U game dumped as a folder is found by its program
+//!   (`<game>/code/*.rpx`) and named after the folder; installed updates
+//!   and add-on content are left out.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use moonglass_core::{GameId, Source};
@@ -80,9 +83,9 @@ fn bracket_tags(stem: &str) -> impl Iterator<Item = &str> {
         .map(|(tag, _)| tag.trim())
 }
 
-/// Whether a Switch `.nsp` is an update or add-on content rather than a
-/// game. Dumps carry the title ID in brackets: a game's ends in `000`.
-fn is_switch_addon(stem: &str) -> bool {
+/// Whether a dump's name says it is an update or add-on content rather than
+/// a game. Switch dumps carry the title ID in brackets: a game's ends in `000`.
+fn is_addon(stem: &str) -> bool {
     bracket_tags(stem).any(|tag| {
         let is_title_id = tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit());
         (is_title_id && !tag.ends_with("000"))
@@ -90,6 +93,80 @@ fn is_switch_addon(stem: &str) -> bool {
                 .iter()
                 .any(|t| tag.eq_ignore_ascii_case(t))
     })
+}
+
+/// What a Wii U program file stands for.
+#[derive(Debug, PartialEq, Eq)]
+enum WiiU {
+    /// A program by itself (homebrew).
+    Loose,
+    /// The game in this folder, with this title.
+    Game(PathBuf, String),
+    /// An update or add-on content.
+    Addon,
+}
+
+/// The text of the first `<tag …>` element in one of the console's XML
+/// files, which are flat lists of values.
+fn xml_text(xml: &str, tag: &str) -> Option<String> {
+    let mut rest = xml;
+    loop {
+        let at = rest.find(&format!("<{tag}"))? + 1 + tag.len();
+        rest = &rest[at..];
+        // Not a longer name that starts the same (`longname_en_x`).
+        if rest.starts_with(|c: char| c == '>' || c.is_whitespace()) {
+            break;
+        }
+    }
+    let (attributes, rest) = rest.split_once('>')?;
+    if attributes.ends_with('/') {
+        return None;
+    }
+    let text = rest.split('<').next()?;
+    let text = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    // Long names are broken over two lines for the console's menu.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// Looks at the folder around an `.rpx`: `<game>/code/x.rpx`, with the
+/// game's names and title ID in `<game>/meta/meta.xml`.
+fn wii_u_program(rpx: &Path) -> WiiU {
+    let code = rpx.parent();
+    let in_code = code
+        .and_then(Path::file_name)
+        .is_some_and(|n| n.eq_ignore_ascii_case("code"));
+    let Some(game) = code.filter(|_| in_code).and_then(Path::parent) else {
+        return WiiU::Loose;
+    };
+    let meta = read_to_string(&game.join("meta").join("meta.xml")).unwrap_or_default();
+    let folder = game
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // The first half of a title ID says what it is: 00050000 is a game,
+    // 0005000E an update, 0005000C add-on content.
+    let kind = xml_text(&meta, "title_id").map(|id| id.to_ascii_uppercase());
+    let addon = |id: &str| id.starts_with("0005000E") || id.starts_with("0005000C");
+    if kind.as_deref().is_some_and(addon) {
+        return WiiU::Addon;
+    }
+    if kind.is_none() && is_addon(&folder) {
+        return WiiU::Addon;
+    }
+    // A game installed in Cemu sits in a folder named by its ID.
+    let by_id = folder.len() == 8 && folder.bytes().all(|b| b.is_ascii_hexdigit());
+    let title = by_id
+        .then(|| xml_text(&meta, "longname_en"))
+        .flatten()
+        .unwrap_or_else(|| clean_title(&folder));
+    WiiU::Game(game.to_path_buf(), title)
 }
 
 /// A title from a file name: the tags at its end are dropped, as in
@@ -117,6 +194,8 @@ pub fn scan(dir: &RomDirectory, normalize: Normalizer<'_>) -> Result<Vec<Scanned
     std::fs::read_dir(&dir.path).map_err(|e| ScanError::io(&dir.path, e))?;
 
     let mut candidates: Vec<PathBuf> = Vec::new();
+    // Wii U game folders: the program to start and the title, by folder.
+    let mut wii_u: BTreeMap<PathBuf, (PathBuf, String)> = BTreeMap::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::new();
 
@@ -149,8 +228,24 @@ pub fn scan(dir: &RomDirectory, normalize: Normalizer<'_>) -> Result<Vec<Scanned
                 hidden.insert(normalize(&f));
             }
         }
+        if ext == "rpx" && dir.extensions.contains(&ext) {
+            match wii_u_program(path) {
+                WiiU::Loose => candidates.push(path.to_path_buf()),
+                WiiU::Addon => {}
+                // One entry per game, whatever order its files come in.
+                WiiU::Game(folder, title) => {
+                    let entry = wii_u
+                        .entry(folder)
+                        .or_insert_with(|| (path.to_path_buf(), title));
+                    if path < entry.0.as_path() {
+                        entry.0 = path.to_path_buf();
+                    }
+                }
+            }
+            continue;
+        }
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        if dir.extensions.contains(&ext) && !(ext == "nsp" && is_switch_addon(&stem)) {
+        if dir.extensions.contains(&ext) && !(ext == "nsp" && is_addon(&stem)) {
             candidates.push(path.to_path_buf());
         }
     }
@@ -178,6 +273,7 @@ pub fn scan(dir: &RomDirectory, normalize: Normalizer<'_>) -> Result<Vec<Scanned
             make(p, clean_title(&stem))
         })
         .collect();
+    games.extend(wii_u.into_values().map(|(rpx, title)| make(&rpx, title)));
     games.extend(folders.iter().map(|p| {
         let name = p.file_name().unwrap_or_default().to_string_lossy();
         make(p, clean_title(&name))
@@ -337,6 +433,77 @@ mod tests {
             folder_marker: None,
         };
         assert_eq!(titles(&dir), ["Celeste", "Hades", "Tetris"]);
+    }
+
+    #[test]
+    fn wii_u_games() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        let meta = |id: &str, name: &str| {
+            format!(
+                "<?xml version=\"1.0\"?>\n<menu type=\"complex\" access=\"777\">\n  \
+                 <title_id type=\"hexBinary\" length=\"8\">{id}</title_id>\n  \
+                 <longname_ja type=\"string\" length=\"512\"></longname_ja>\n  \
+                 <longname_en type=\"string\" length=\"512\">{name}</longname_en>\n</menu>"
+            )
+        };
+        // Archives and disc images.
+        touch(&r.join("Pikmin 3 (USA).wua"), "");
+        touch(&r.join("Splatoon.wux"), "");
+        // Dumped as a folder, with a second program and data files.
+        touch(&r.join("Mario Kart 8 [AMKP01]/code/Turbo.rpx"), "");
+        touch(&r.join("Mario Kart 8 [AMKP01]/code/Zz.rpx"), "");
+        touch(&r.join("Mario Kart 8 [AMKP01]/content/a.iso.bin"), "");
+        // Installed in Cemu: the folder is an ID, the name is in meta.xml.
+        let title = r.join("mlc01/usr/title");
+        for (kind, id) in [("00050000", "101c9500"), ("0005000e", "101c9500")] {
+            touch(&title.join(kind).join(id).join("code/U-King.rpx"), "");
+            touch(
+                &title.join(kind).join(id).join("meta/meta.xml"),
+                &meta(
+                    &format!("{kind}{id}").to_uppercase(),
+                    "The Legend of Zelda\nBreath of the Wild &amp; more",
+                ),
+            );
+        }
+        // An update without its meta.xml, and homebrew.
+        touch(&r.join("Splatoon [UPDATE]/code/Gambit.rpx"), "");
+        touch(&r.join("homebrew.rpx"), "");
+        let dir = RomDirectory {
+            id: "d5".into(),
+            path: r.to_path_buf(),
+            platform: "Wii U".into(),
+            recursive: true,
+            extensions: parse_extensions(".wua,.wud,.wux,.wuhb,.rpx,.iso"),
+            folder_marker: None,
+        };
+        assert_eq!(
+            titles(&dir),
+            [
+                "Mario Kart 8",
+                "Pikmin 3",
+                "Splatoon",
+                "The Legend of Zelda Breath of the Wild & more",
+                "homebrew"
+            ]
+        );
+        let kart = scan(&dir, &norm)
+            .unwrap()
+            .into_iter()
+            .find(|g| g.title == "Mario Kart 8")
+            .unwrap();
+        assert!(kart.launch_target.unwrap().ends_with("Turbo.rpx"));
+    }
+
+    #[test]
+    fn xml_values() {
+        assert_eq!(
+            xml_text("<a_b>x</a_b><a t=\"1\"> y </a>", "a").as_deref(),
+            Some("y")
+        );
+        assert_eq!(xml_text("<a></a>", "a"), None);
+        assert_eq!(xml_text("<a/><b>x</b>", "a"), None);
+        assert_eq!(xml_text("", "a"), None);
     }
 
     #[test]

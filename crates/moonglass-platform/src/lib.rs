@@ -23,6 +23,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::time::{Duration, Instant};
 
@@ -864,8 +865,18 @@ fn wait_for(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
 ///
 /// No password is involved: Steam uses the sign-in token it kept. When
 /// that token has expired, Steam shows its own sign-in window and this
-/// returns [`PlatformError::SteamSignIn`].
-pub fn switch_steam_account(account_name: &str, account_id: u32, timeout: Duration) -> Result<()> {
+/// returns [`PlatformError::SteamSignIn`], or keeps waiting for the player
+/// to sign in there until `timeout`.
+///
+/// Refused while a Steam game runs, even one Moonglass did not start:
+/// closing Steam would take the game with it. Setting `cancel` ends the
+/// wait for the sign-in; Steam is started again in any case.
+pub fn switch_steam_account(
+    account_name: &str,
+    account_id: u32,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<()> {
     // Steam login names are letters, digits and underscores; anything else
     // is refused before it reaches the registry or a config file.
     let valid = !account_name.is_empty()
@@ -875,19 +886,42 @@ pub fn switch_steam_account(account_name: &str, account_id: u32, timeout: Durati
     if !valid {
         return Err(PlatformError::Os("not a Steam account name".into()));
     }
-    if steam_active_account() == Some(account_id) {
+    // Steam's own values outlive a crash, so they count only while it runs.
+    let running = steam_running();
+    let active = steam_active_account();
+    if running && active == Some(account_id) {
         return Ok(());
     }
-    if steam_running() {
+    // Just started and about to sign in with this account, or already
+    // asking for its password: a restart would only get in the way.
+    let on_its_way = running
+        && active.is_none()
+        && imp::steam_auto_login().is_some_and(|n| n.eq_ignore_ascii_case(account_name));
+    if running && !on_its_way {
+        if imp::steam_game_running() {
+            return Err(PlatformError::Os(
+                "a Steam game is running, close it first".into(),
+            ));
+        }
         imp::run_steam(&["-shutdown"])?;
         if !wait_for(Duration::from_secs(40), || !steam_running()) {
             return Err(PlatformError::Os("Steam did not close".into()));
         }
     }
+    let signed_in = || steam_active_account() == Some(account_id);
+    if on_its_way {
+        // Steam keeps what it is asked to do until it has signed in, so a
+        // game can be handed to it even if this takes longer.
+        wait_for(timeout.min(Duration::from_secs(20)), || {
+            signed_in() || cancel.load(Ordering::Relaxed)
+        });
+        return Ok(());
+    }
     // After Steam has closed: it saves its settings on the way out.
     imp::set_steam_auto_login(account_name)?;
     imp::run_steam(&["-silent"])?;
-    if wait_for(timeout, || steam_active_account() == Some(account_id)) {
+    wait_for(timeout, || signed_in() || cancel.load(Ordering::Relaxed));
+    if signed_in() {
         Ok(())
     } else {
         Err(PlatformError::SteamSignIn)

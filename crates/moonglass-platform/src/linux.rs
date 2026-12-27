@@ -425,6 +425,24 @@ pub fn steam_active_account() -> Option<u32> {
     text[a..b].parse().ok()
 }
 
+/// Whether Steam has a game running: it starts every game through its
+/// `reaper` program, with the game's AppID among the arguments.
+pub fn steam_game_running() -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    sys.processes().values().any(|p| {
+        p.name() == "reaper"
+            && p.cmd()
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("AppId="))
+    })
+}
+
 /// The `steam` command for this install (Flatpak, Snap or native).
 fn steam_command() -> Option<Command> {
     let home = home().ok()?;
@@ -449,6 +467,14 @@ pub fn run_steam(args: &[&str]) -> Result<()> {
     spawn_detached(c.args(args))
 }
 
+/// The login name Steam signs in with when it starts.
+pub fn steam_auto_login() -> Option<String> {
+    let text = std::fs::read_to_string(steam_registry()?).ok()?;
+    let (a, b) = vdf_value(&text, "AutoLoginUser")?;
+    (a < b).then(|| text[a..b].to_string())
+}
+
+/// Sets the account Steam signs in with when it starts.
 pub fn set_steam_auto_login(account_name: &str) -> Result<()> {
     let path = steam_registry()
         .ok_or_else(|| PlatformError::Os("Steam's registry.vdf was not found".into()))?;

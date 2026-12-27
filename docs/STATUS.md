@@ -23,10 +23,11 @@ opens the carousel (or first-time setup on an empty library).
 | API keys pasted with Ctrl+V or the keyboard's Paste key; a key already copied is filled in | Done |
 | First-time setup | Done |
 | File browser, Add a game (also by dropping a program on the window), per-game Options | Done; dropping is untested |
-| Emulator profiles, presets (Switch included, Flatpaks found on Linux) and ROM folders, watched for changes as soon as they are added | Done; Flatpak detection untested |
+| Emulator profiles, presets (Switch and Wii U included, Flatpaks found on Linux) and ROM folders, watched for changes as soon as they are added | Done; Flatpak detection untested, Cemu not yet tried with a game |
 | Launch options for Steam games | Done; not yet tried with a game |
 | Steam friends in your games, Join, borrowed-game warning (5.6) | Done; not yet tried with a key |
 | Steam account switcher, and the library limited to what the account can play (5.7) | Done on Windows; Linux untested |
+| "Who's playing?" before a Steam game, with several accounts (5.7) | Done; the switch before a game not yet tried with a real Steam restart |
 | Steam folder and "not a game" Steam apps in Settings | Done |
 | GOG games: GOG Galaxy and offline installers (Windows), Heroic (Linux), keyless artwork | Done; not yet tried with a real GOG install on either platform |
 | Battle.net and Microsoft Store / Xbox app games (Windows): found, started through Battle.net or Windows, watched by their folder | Done; found on a real install, not yet started from Moonglass |

@@ -215,7 +215,11 @@ pub struct Prefs {
     pub clock: Clock,
     pub recent: RecentDays,
     pub show_hidden: bool,
-    /// Hide Steam games the signed-in Steam account cannot play.
+    /// With several Steam accounts on the computer, ask which one is
+    /// playing before a Steam game starts.
+    pub ask_steam_account: bool,
+    /// Hide Steam games the signed-in Steam account cannot play (no account
+    /// here, when Moonglass asks who is playing).
     pub steam_playable_only: bool,
     pub dismiss_launcher_window: bool,
     pub restore_buttons: RestoreButtons,
@@ -260,6 +264,7 @@ impl Default for Prefs {
             clock: Clock::DEFAULT,
             recent: RecentDays::DEFAULT,
             show_hidden: false,
+            ask_steam_account: true,
             steam_playable_only: true,
             dismiss_launcher_window: true,
             restore_buttons: RestoreButtons::DEFAULT,

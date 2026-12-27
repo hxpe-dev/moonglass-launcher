@@ -1,9 +1,10 @@
 //! The Steam account switcher: the accounts remembered on this computer,
-//! the one Steam is signed in with, and which installed Steam games it can
+//! the one Steam is signed in with, and which installed Steam games each can
 //! play (see [`moonglass_scan::steam_accounts`]).
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use moonglass_core::{Game, Source};
@@ -11,6 +12,9 @@ use moonglass_scan::steam_accounts::{self, Access, SteamAccount};
 
 /// How long Steam gets to sign in after it restarts.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(90);
+/// The same with a game waiting for it: the player is there, may have to
+/// type a password in Steam's window, and can cancel.
+pub const SIGN_IN_TO_PLAY_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SteamAccounts {
@@ -19,7 +23,10 @@ pub struct SteamAccounts {
     /// SteamID64 of the account Steam is signed in with, or, while Steam
     /// is closed, the one it will sign in with.
     pub active: Option<String>,
-    access: Access,
+    /// Steam is running and signed in with `active` right now.
+    pub live: bool,
+    /// What each account can play, by SteamID64.
+    access: HashMap<String, Access>,
     /// Whose license each installed app uses, by AppID.
     owners: HashMap<String, String>,
 }
@@ -36,14 +43,18 @@ impl SteamAccounts {
     /// Reads Steam's files. Blocking.
     pub fn load(steam_root: &Path) -> Self {
         let accounts = steam_accounts::accounts(steam_root);
+        let live = moonglass_platform::steam_active_account().is_some();
         let active = signed_in(steam_root);
-        let access = active
-            .as_deref()
-            .map(|id| Access::load(steam_root, id))
-            .unwrap_or_default();
+        let access = accounts
+            .iter()
+            .map(|a| &a.steam_id)
+            .chain(&active)
+            .map(|id| (id.clone(), Access::load(steam_root, id)))
+            .collect();
         Self {
             accounts,
             active,
+            live,
             access,
             owners: moonglass_scan::steam::app_owners(steam_root),
         }
@@ -65,23 +76,50 @@ impl SteamAccounts {
     /// stores, and every game when there is no choice of account, count as
     /// playable.
     pub fn can_play(&self, game: &Game) -> bool {
-        if !self.can_switch() || self.active.is_none() || game.source != Source::Steam {
-            return true;
+        match &self.active {
+            Some(id) if self.can_switch() => self.account_can_play(id, game),
+            _ => true,
         }
-        let Some(app) = game.source_id.as_deref() else {
+    }
+
+    /// Whether any account on this computer can play `game`: what the
+    /// library shows when Moonglass asks who is playing.
+    pub fn anyone_can_play(&self, game: &Game) -> bool {
+        !self.can_switch()
+            || self.can_play(game)
+            || self
+                .accounts
+                .iter()
+                .any(|a| self.account_can_play(&a.steam_id, game))
+    }
+
+    /// Whether Steam's files say that `steam_id` can play `game`. They miss
+    /// some cases (a free-to-play game the account never ran here), so a
+    /// "no" is a hint, not a reason to refuse.
+    pub fn account_can_play(&self, steam_id: &str, game: &Game) -> bool {
+        let (Source::Steam, Some(app)) = (game.source, game.source_id.as_deref()) else {
             return true;
         };
-        self.access
-            .can_play(app, self.owners.get(app).map(String::as_str))
+        let owner = self.owners.get(app).map(String::as_str);
+        match self.access.get(steam_id) {
+            Some(access) => access.can_play(app, owner),
+            None => owner == Some(steam_id),
+        }
     }
 }
 
 /// Signs Steam in as `account` and reads the result. Blocking: Steam is
-/// closed and started again.
-pub fn switch(steam_root: &Path, account: &SteamAccount) -> (Result<(), String>, SteamAccounts) {
+/// closed and started again. Setting `cancel` stops waiting for the sign-in
+/// (Steam is never left closed).
+pub fn switch(
+    steam_root: &Path,
+    account: &SteamAccount,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> (Result<(), String>, SteamAccounts) {
     let result = match steam_accounts::account_id(&account.steam_id) {
         Some(id) => {
-            moonglass_platform::switch_steam_account(&account.account_name, id, SIGN_IN_TIMEOUT)
+            moonglass_platform::switch_steam_account(&account.account_name, id, timeout, cancel)
                 .map_err(|e| e.to_string())
         }
         None => Err("not a Steam account".into()),
@@ -90,7 +128,7 @@ pub fn switch(steam_root: &Path, account: &SteamAccount) -> (Result<(), String>,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use moonglass_core::GameId;
 
@@ -126,7 +164,7 @@ mod tests {
         }
     }
 
-    fn steam_game(app: &str) -> Game {
+    pub fn steam_game(app: &str) -> Game {
         game(Source::Steam, app)
     }
 
@@ -137,6 +175,7 @@ mod tests {
             persona_name: "A".into(),
             remembers_password: true,
             last_login: 0,
+            avatar: None,
         }
     }
 
@@ -150,21 +189,39 @@ mod tests {
         assert!(s.can_play(&steam_game("620")));
     }
 
-    #[test]
-    fn other_accounts_copies_are_filtered() {
+    /// The first is signed in and owns 620; the second owns 400; 500 is
+    /// neither's.
+    pub fn two_accounts() -> SteamAccounts {
         let me = "76561197960265729";
-        let s = SteamAccounts {
-            accounts: vec![account(me), account("76561197960265730")],
+        let other = "76561197960265730";
+        SteamAccounts {
+            accounts: vec![account(me), account(other)],
             active: Some(me.into()),
-            access: Access::own_only(me),
+            live: true,
+            access: [me, other]
+                .map(|id| (id.to_string(), Access::own_only(id)))
+                .into(),
             owners: HashMap::from([
                 ("620".into(), me.into()),
-                ("400".into(), "76561197960265730".into()),
+                ("400".into(), other.into()),
+                ("500".into(), "76561197960265731".into()),
             ]),
-        };
+        }
+    }
+
+    #[test]
+    fn other_accounts_copies_are_filtered() {
+        let other = "76561197960265730";
+        let s = two_accounts();
         assert!(s.can_play(&steam_game("620")));
         assert!(!s.can_play(&steam_game("400")));
         // Not a Steam game: never filtered.
         assert!(s.can_play(&game(Source::Exe, "400")));
+
+        // With the choice made at launch, the other account's games count.
+        assert!(s.account_can_play(other, &steam_game("400")));
+        assert!(!s.account_can_play(other, &steam_game("620")));
+        assert!(s.anyone_can_play(&steam_game("400")));
+        assert!(!s.anyone_can_play(&steam_game("500")));
     }
 }

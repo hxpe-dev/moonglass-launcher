@@ -30,6 +30,7 @@ mod setup;
 pub mod spring;
 mod theme;
 mod whats_new;
+mod who;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -69,6 +70,7 @@ use browser::{Browser, BrowserResult, Entry, Purpose};
 use emulators::EmulatorInfo;
 use gamepad::{ControllerStatus, MusicControl, NavAction, PadEvent};
 use menu::Menu;
+use moonglass_scan::steam_accounts::SteamAccount;
 use options::{Opt, OptionsMenu};
 use osk::{Osk, OskResult, TextTarget};
 use prefs::{DisplayMode, Prefs};
@@ -102,6 +104,8 @@ const QUIT_HINT_DELAY: Duration = Duration::from_millis(250);
 const QUIT_DONE_BEAT: Duration = Duration::from_millis(200);
 /// After Stop, how long the game gets to close before Force stop is offered.
 const STOP_GRACE: Duration = Duration::from_secs(8);
+/// Signing in to Steam this long: it is probably asking for something.
+const SIGN_IN_SLOW: Duration = Duration::from_secs(25);
 
 /// The background music folder (empty for none).
 const SETTING_MUSIC_FOLDER: &str = "music_folder";
@@ -356,6 +360,13 @@ enum StopState {
 
 enum Overlay {
     None,
+    /// Steam is changing account; `sign_in_to_play` starts afterwards.
+    SigningIn {
+        name: String,
+        /// Steam did not keep the account's password.
+        password: bool,
+        since: Instant,
+    },
     Launching {
         still_waiting: bool,
     },
@@ -374,6 +385,8 @@ enum Modal {
     Options(Box<OptionsMenu>),
     Menu(Menu),
     WhatsNew(WhatsNew),
+    /// "Who's playing?", before a Steam game starts.
+    Who(Box<who::WhoPlays>),
 }
 
 enum Screen {
@@ -428,6 +441,10 @@ pub struct LauncherView {
     steam_apps_seen: u64,
     /// The account Steam is being switched to (its display name).
     steam_switching: Option<String>,
+    /// Set to stop waiting for that switch.
+    steam_switch_cancel: Arc<AtomicBool>,
+    /// The game to start once Steam is signed in with the chosen account.
+    sign_in_to_play: Option<Game>,
     /// A game whose borrowed copy is in use and whose Play was pressed
     /// once: the second press starts it anyway.
     play_anyway: Option<GameId>,
@@ -700,6 +717,8 @@ impl LauncherView {
             steam: SteamAccounts::default(),
             steam_apps_seen: 0,
             steam_switching: None,
+            steam_switch_cancel: Arc::new(AtomicBool::new(false)),
+            sign_in_to_play: None,
             play_anyway: None,
             shown: Vec::new(),
             hidden_ids: HashSet::new(),
@@ -1057,7 +1076,15 @@ impl LauncherView {
         };
         // Steam games the signed-in account cannot play.
         if self.prefs.steam_playable_only {
-            self.shown.retain(|g| self.steam.can_play(g));
+            // Asked who is playing, any account here will do.
+            let anyone = self.prefs.ask_steam_account;
+            self.shown.retain(|g| {
+                if anyone {
+                    self.steam.anyone_can_play(g)
+                } else {
+                    self.steam.can_play(g)
+                }
+            });
         }
         // Stores turned off in Settings or setup.
         self.shown.retain(|g| self.prefs.store_enabled(g.source));
@@ -1245,16 +1272,23 @@ impl LauncherView {
             UiEvent::SteamAccounts(accounts) => self.steam_accounts_changed(accounts, cx),
             UiEvent::SteamSwitched(result, accounts) => {
                 let name = self.steam_switching.take().unwrap_or_default();
-                self.toast(
-                    match result {
-                        Ok(()) => format!("Signed in to Steam as {name}"),
-                        Err(e) => format!("Could not switch to {name}: {e}"),
-                    },
-                    cx,
-                );
+                let cancelled = self.steam_switch_cancel.load(Ordering::Relaxed);
                 self.steam_accounts_changed(accounts, cx);
                 // Friends are per account.
                 self.friends_wake.notify_one();
+                match (result, self.sign_in_to_play.take()) {
+                    (Ok(()), Some(game)) => self.launch_game(game, None, window, cx),
+                    (Err(e), Some(game)) => {
+                        self.overlay = Overlay::Message(format!(
+                            "{} wasn't started. Could not switch Steam to {name}: {e}",
+                            game.title
+                        ));
+                    }
+                    (Ok(()), None) => self.toast(format!("Signed in to Steam as {name}"), cx),
+                    (Err(_), None) if cancelled => {}
+                    (Err(e), None) => self.toast(format!("Could not switch to {name}: {e}"), cx),
+                }
+                cx.notify();
             }
             UiEvent::Friends(snapshot, status) => {
                 if self.friends != snapshot || self.friends_status != status {
@@ -1402,6 +1436,10 @@ impl LauncherView {
         if self.refresh_now_playing() {
             cx.notify();
         }
+        // Its note changes when Steam takes long.
+        if matches!(self.overlay, Overlay::SigningIn { .. }) {
+            cx.notify();
+        }
         if let Overlay::Playing { stop, .. } = &mut self.overlay {
             if let StopState::Requested(at) = *stop {
                 if at.elapsed() >= STOP_GRACE {
@@ -1470,6 +1508,13 @@ impl LauncherView {
             Modal::WhatsNew(n) => {
                 if n.nav(a, f32::from(window.viewport_size().height) / 1080.0) {
                     self.close_modal(cx);
+                }
+            }
+            Modal::Who(p) => {
+                if a == NavAction::Back {
+                    self.close_modal(cx);
+                } else if p.nav(a) {
+                    self.who_chosen(window, cx);
                 }
             }
             Modal::None => {
@@ -1730,6 +1775,7 @@ impl LauncherView {
         if matches!(&self.modal, Modal::Menu(m) if m.steam_accounts) {
             self.modal = Modal::Menu(self.steam_account_menu());
         }
+        self.refresh_who(cx);
         cx.notify();
     }
 
@@ -1800,7 +1846,6 @@ impl LauncherView {
         if self.session.is_some() {
             return self.toast("Close the game first: switching restarts Steam", cx);
         }
-        self.steam_switching = Some(account.persona_name.clone());
         self.toast(
             format!(
                 "Switching Steam to {}… Steam restarts",
@@ -1808,13 +1853,21 @@ impl LauncherView {
             ),
             cx,
         );
+        self.begin_steam_switch(account, crate::steam_accounts::SIGN_IN_TIMEOUT);
+    }
+
+    /// Runs the switch; [`UiEvent::SteamSwitched`] says how it went.
+    fn begin_steam_switch(&mut self, account: SteamAccount, timeout: Duration) {
+        self.steam_switching = Some(account.persona_name.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.steam_switch_cancel = cancel.clone();
         let db = self.backend.db.clone();
         let tx = self.tx.clone();
         self.backend.rt.spawn(async move {
             let root = crate::library::steam_root(&db).await.ok().flatten();
             let (result, accounts) = match root {
                 Some(root) => tokio::task::spawn_blocking(move || {
-                    crate::steam_accounts::switch(&root, &account)
+                    crate::steam_accounts::switch(&root, &account, timeout, &cancel)
                 })
                 .await
                 .unwrap_or_else(|e| (Err(e.to_string()), SteamAccounts::default())),
@@ -1898,7 +1951,7 @@ impl LauncherView {
                     b.jump_to(c);
                 }
             }
-            Modal::Options(_) | Modal::Menu(_) | Modal::WhatsNew(_) => {}
+            Modal::Options(_) | Modal::Menu(_) | Modal::WhatsNew(_) | Modal::Who(_) => {}
             Modal::None => {
                 // Typing on a physical keyboard searches (spec 3, Search).
                 if self.is_home_idle() {
@@ -2967,7 +3020,9 @@ impl LauncherView {
         self.start_game(None, window, cx);
     }
 
-    /// Starts the focused game, or joins a friend in it.
+    /// Starts the focused game, or joins a friend in it. With several Steam
+    /// accounts, a Steam game first asks who is playing; joining does not:
+    /// the friends are those of the signed-in account.
     fn start_game(&mut self, join: Option<SteamJoin>, window: &mut Window, cx: &mut Context<Self>) {
         // One game at a time: a second launch would orphan the first.
         if self.session.is_some() || !self.lifecycle.accepts_navigation() {
@@ -2990,6 +3045,28 @@ impl LauncherView {
             }
         }
         self.play_anyway = None;
+        if game.source == Source::Steam {
+            if let Some(name) = &self.steam_switching {
+                let msg = format!("Steam is still switching to {name}. Try again in a moment");
+                return self.toast(msg, cx);
+            }
+            if join.is_none() && self.prefs.ask_steam_account && self.steam.can_switch() {
+                return self.ask_who(game);
+            }
+        }
+        self.launch_game(game, join, window, cx);
+    }
+
+    fn launch_game(
+        &mut self,
+        game: Game,
+        join: Option<SteamJoin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.is_some() || !self.lifecycle.accepts_navigation() {
+            return;
+        }
         self.search_focused = false;
         self.sfx(Sfx::Launch);
         let origin = Instant::now();
@@ -3271,6 +3348,13 @@ impl LauncherView {
 
     fn overlay_nav(&mut self, a: NavAction, window: &mut Window, cx: &mut Context<Self>) {
         match (&self.overlay, a) {
+            // Steam finishes changing account by itself; only the game is
+            // called off.
+            (Overlay::SigningIn { .. }, NavAction::Back) => {
+                self.steam_switch_cancel.store(true, Ordering::Relaxed);
+                self.sign_in_to_play = None;
+                self.overlay = Overlay::None;
+            }
             (Overlay::Launching { .. }, NavAction::Back) => {
                 for e in self.lifecycle.cancel() {
                     self.apply(e, window, cx);
@@ -3564,7 +3648,7 @@ impl Render for LauncherView {
             || setup_open
             || matches!(
                 self.overlay,
-                Overlay::Launching { .. } | Overlay::Playing { .. }
+                Overlay::SigningIn { .. } | Overlay::Launching { .. } | Overlay::Playing { .. }
             );
         let backdrop = self.glide("backdrop", on(backdrop_wanted));
         if backdrop < 0.997 {
@@ -3633,6 +3717,7 @@ impl Render for LauncherView {
             Some(Modal::WhatsNew(n)) => {
                 root = root.child(self.render_whats_new(n, (w, h), u, modal, cx))
             }
+            Some(Modal::Who(p)) => root = root.child(self.render_who(p, w, u, modal, cx)),
             Some(Modal::None) | None => {}
         }
 

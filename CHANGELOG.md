@@ -8,6 +8,14 @@ Write changes for players, one line each, under `Unreleased`. When releasing,
 rename that heading to the version and date (`## 0.2.0 (2027-01-31)`): the
 tests fail for a version that has no part here.
 
+## Unreleased
+
+- New: with several Steam accounts on the computer, Moonglass asks who's playing before a Steam game starts, shows who is signed in, and switches account for you. Turn it off in Settings → Library.
+- New: Cemu preset for Wii U games, including games dumped as folders.
+- Changed: with several Steam accounts, the library shows the games any of them can play.
+- Fixed: switching Steam account no longer closes Steam while one of its games is running.
+- Fixed: long error messages ran off the screen.
+
 ## 0.1.0-beta.4 (2026-12-27)
 
 - New: after an update, Moonglass shows what changed. Settings → System → What's new shows it again.

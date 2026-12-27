@@ -17,7 +17,7 @@
 //! only the games whose install uses its own license count for it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use keyvalues_parser::Obj;
 
@@ -50,6 +50,8 @@ pub struct SteamAccount {
     pub remembers_password: bool,
     /// Unix time of the last sign-in on this computer.
     pub last_login: i64,
+    /// The profile picture Steam keeps for its own account switcher.
+    pub avatar: Option<PathBuf>,
 }
 
 /// The accounts in `config/loginusers.vdf`, most recently used first.
@@ -77,6 +79,13 @@ pub fn accounts(steam_root: &Path) -> Vec<SteamAccount> {
                 last_login: get_str(o, "timestamp")
                     .and_then(|t| t.parse().ok())
                     .unwrap_or(0),
+                avatar: Some(
+                    steam_root
+                        .join("config")
+                        .join("avatarcache")
+                        .join(format!("{id}.png")),
+                )
+                .filter(|p| p.is_file()),
             })
         })
         .collect();
@@ -217,8 +226,14 @@ mod tests {
     "76561197960265730" { "AccountName" "new" "PersonaName" "" "RememberPassword" "0" "timestamp" "200" }
 }"#,
         );
+        write(
+            &tmp.path().join("config/avatarcache/76561197960265729.png"),
+            "",
+        );
         let a = accounts(tmp.path());
         assert_eq!(a.len(), 2);
+        assert!(a[0].avatar.is_none(), "no picture kept");
+        assert!(a[1].avatar.is_some());
         assert_eq!(a[0].account_name, "new");
         // No display name: the login name stands in.
         assert_eq!(a[0].persona_name, "new");

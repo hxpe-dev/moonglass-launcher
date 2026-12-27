@@ -359,6 +359,7 @@
             <tbody>
               <tr><th scope="row">RetroArch</th><td><code>"{rom}"</code></td><td>.zip .7z .nes .sfc .smc .gb .gbc .gba .md .gen .n64 .z64 .nds .cue .chd .m3u</td></tr>
               <tr><th scope="row">Dolphin</th><td><code>-b -e "{rom}"</code></td><td>.iso .rvz .gcm .gcz .ciso .wbfs .wad</td></tr>
+              <tr><th scope="row">Cemu</th><td><code>-f -g "{rom}"</code></td><td>.wua .wud .wux .wuhb .rpx .iso</td></tr>
               <tr><th scope="row">PCSX2</th><td><code>-batch -fullscreen -- "{rom}"</code></td><td>.iso .chd .cso .cue .m3u</td></tr>
               <tr><th scope="row">RPCS3</th><td><code>--no-gui "{rom}"</code></td><td>Game folders containing <code>PS3_GAME/USRDIR/EBOOT.BIN</code></td></tr>
               <tr><th scope="row">Ryujinx</th><td><code>--fullscreen "{rom}"</code></td><td>.nsp .xci .nro</td></tr>
@@ -386,7 +387,8 @@
           <li>Subfolders are included.</li>
           <li>A <code>.m3u</code> playlist is one game, and the discs it lists are not shown separately. A <code>.cue</code> hides its <code>.bin</code> files.</li>
           <li>Folder-based games (PS3) are found by the marker file in the profile.</li>
-          <li>Switch updates and DLC are left out.</li>
+          <li>Wii U games dumped as folders are found by the <code>.rpx</code> file in their <code>code</code> folder, one entry per game.</li>
+          <li>Switch and Wii U updates and DLC are left out.</li>
           <li>Titles drop the tags at the end of a file name: <em>Hades [0100535012974000][v0]</em> becomes <em>Hades</em>. Disc numbers are kept.</li>
         </ul>
         <p>Since each folder belongs to one emulator, two emulators that both accept, say, <code>.iso</code> never get confused.</p>
@@ -458,11 +460,20 @@
         <p class="label">13</p>
         <h2>Steam accounts and friends</h2>
 
-        <h3>Switching Steam account</h3>
-        <p>On a shared PC, <em>Settings → Library → Steam account</em> lists the accounts Steam remembers, the signed-in one marked. Choosing another closes Steam, sets it to sign in with that account, starts it again in the background and waits up to 90 seconds for the switch. No password is involved: Steam uses the sign-in it saved. Accounts whose password Steam didn't save are marked; if the saved sign-in has expired, Steam shows its own sign-in window and Moonglass tells you the switch didn't finish. Not available while a game runs. Switching in Steam itself is followed too.</p>
+        <h3>Who's playing?</h3>
+        <p>When Steam remembers more than one account on this PC, Moonglass asks who's playing before a Steam game starts. Each account shows its picture and name, and the panel says which one is signed in, which needs its password, and which may not own the game.</p>
+        <ul>
+          <li>Pick the signed-in account and the game starts at once.</li>
+          <li>Pick another and Steam restarts with that account, then the game starts by itself. If Steam asks for a password, type it in Steam's window. <kbd>B</kbd> or <kbd>Esc</kbd> cancels the game.</li>
+          <li>Joining a friend doesn't ask: it uses the signed-in account.</li>
+        </ul>
+        <p>To always play as the signed-in account, turn off <em>Settings → Library → Ask who's playing Steam games</em>. Accounts appear once they have signed in to Steam on this PC. Other stores have one account at a time and aren't asked about.</p>
 
-        <h3>Only games this account can play</h3>
-        <p>With several accounts, <em>Only Steam games this account can play</em> (on by default) hides installed Steam games the signed-in account has no license for, counting games shared through its Steam Family. Free-to-play games the account has never run on this PC can't be recognized; turn the setting off to see everything. It does nothing when only one account is known.</p>
+        <h3>Switching Steam account</h3>
+        <p>On a shared PC, <em>Settings → Library → Steam account</em> lists the accounts Steam remembers, the signed-in one marked. Choosing another closes Steam, sets it to sign in with that account, starts it again in the background and waits up to 90 seconds for the switch. No password is involved: Steam uses the sign-in it saved. Accounts whose password Steam didn't save are marked; if the saved sign-in has expired, Steam shows its own sign-in window and Moonglass tells you the switch didn't finish. Not available while a Steam game runs. Switching in Steam itself is followed too.</p>
+
+        <h3>Only games you can play</h3>
+        <p>With several accounts, <em>Hide Steam games you can't play</em> (on by default) hides installed Steam games that none of the accounts has a license for, counting games shared through a Steam Family. If Moonglass doesn't ask who's playing, only the signed-in account counts. Free-to-play games an account has never run on this PC can't be recognized; turn the setting off to see everything. It does nothing when only one account is known.</p>
         <p>The playtime shown for Steam games is the signed-in account's, so it changes with the account too.</p>
 
         <h3 id="friends">Steam friends</h3>
@@ -520,7 +531,8 @@
               <tr><th scope="row">Rescan library now</th><td>Look for new and removed games straight away.</td></tr>
               <tr><th scope="row">Library</th><td>How many games you have, and how many are hidden.</td></tr>
               <tr><th scope="row">Steam account</th><td>Switch account. See <a href="#steam">Steam accounts</a>.</td></tr>
-              <tr><th scope="row">Only Steam games this account can play</th><td><strong>On</strong> · Off</td></tr>
+              <tr><th scope="row">Ask who's playing Steam games</th><td><strong>On</strong> · Off. With several Steam accounts, choose one each time a Steam game starts. See <a href="#steam">Who's playing?</a></td></tr>
+              <tr><th scope="row">Hide Steam games you can't play</th><td><strong>On</strong> · Off</td></tr>
               <tr><th scope="row">Steam folder</th><td><strong>Found automatically</strong>, or a folder you pick.</td></tr>
               <tr><th scope="row">Steam apps that are not games</th><td>The Steam apps you marked as not games. Select one to put it back.</td></tr>
               <tr><th scope="row">Steam friends: Web API key</th><td>See <a href="#friends">Steam friends</a>.</td></tr>
@@ -680,7 +692,7 @@
         <h2>Troubleshooting</h2>
         <dl class="faq">
           <dt>A game is missing.</dt>
-          <dd>Check that it's fully installed and that its store is turned on (<em>Settings → Stores</em>), then choose <em>Rescan library now</em>. For Steam in an unusual place, set <em>Steam folder</em>. On Linux, Epic and GOG need Heroic. Also check <em>Show hidden games</em> and, with several Steam accounts, <em>Only Steam games this account can play</em>.</dd>
+          <dd>Check that it's fully installed and that its store is turned on (<em>Settings → Stores</em>), then choose <em>Rescan library now</em>. For Steam in an unusual place, set <em>Steam folder</em>. On Linux, Epic and GOG need Heroic. Also check <em>Show hidden games</em> and, with several Steam accounts, <em>Hide Steam games you can't play</em>.</dd>
 
           <dt>Moonglass comes back while I'm still playing, or never comes back.</dt>
           <dd>Some games run from a program outside their folder, often through another launcher. Set <em>Process to watch</em> in the game's options to the name of the game's real program (Task Manager shows it). For a program that starts a launcher and exits, turn on <em>Launcher-style executable</em>.</dd>

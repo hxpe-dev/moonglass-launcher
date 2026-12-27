@@ -24,7 +24,7 @@ pub struct Preset {
     pub flatpak_ids: &'static [&'static str],
 }
 
-pub const PRESETS: [Preset; 7] = [
+pub const PRESETS: [Preset; 8] = [
     Preset {
         name: "RetroArch",
         // A core is chosen with `-L <core>`; without it RetroArch asks.
@@ -39,6 +39,14 @@ pub const PRESETS: [Preset; 7] = [
         extensions: ".iso,.rvz,.gcm,.gcz,.ciso,.wbfs,.wad",
         folder_marker: None,
         flatpak_ids: &["org.DolphinEmu.dolphin-emu"],
+    },
+    Preset {
+        name: "Cemu",
+        template: r#"-f -g "{rom}""#,
+        // `.rpx`: the program of a game dumped as a folder.
+        extensions: ".wua,.wud,.wux,.wuhb,.rpx,.iso",
+        folder_marker: None,
+        flatpak_ids: &["info.cemu.Cemu"],
     },
     Preset {
         name: "PCSX2",

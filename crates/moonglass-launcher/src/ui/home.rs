@@ -1220,7 +1220,10 @@ impl LauncherView {
         } else {
             ("Enter", "Esc")
         };
-        let title = self.session_title();
+        let title = match &self.sign_in_to_play {
+            Some(game) => game.title.clone(),
+            None => self.session_title(),
+        };
         let waiting_note = self
             .session
             .as_ref()
@@ -1279,6 +1282,41 @@ impl LauncherView {
                         ));
                 }
                 c
+            }
+            Overlay::SigningIn {
+                name,
+                password,
+                since,
+            } => {
+                // Moonglass may cover Steam's window: say where to look.
+                let note = if *password || since.elapsed() >= super::SIGN_IN_SLOW {
+                    "Steam may be asking for the password in its own window. \
+                     Sign in there, and the game starts by itself."
+                } else {
+                    "Steam restarts to change account, then the game starts."
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(24.0 * u))
+                    .child(
+                        div()
+                            .text_size(px(48.0 * u))
+                            .font_weight(gpui::FontWeight::LIGHT)
+                            .child(format!("Signing in as {name}…")),
+                    )
+                    .child(div().child(title.clone()))
+                    .child(div().text_color(white(TEXT_2)).child(note))
+                    .child(button(
+                        "ov-cancel",
+                        k_back,
+                        "Cancel".into(),
+                        OverlayButton::Cancel,
+                        false,
+                        true,
+                        cx,
+                    ))
             }
             Overlay::Playing { stop, menu } => {
                 let since_secs = self
@@ -1373,8 +1411,15 @@ impl LauncherView {
                 .items_center()
                 .gap(px(24.0 * u))
                 .child(
+                    // Long ones wrap; a set width is what makes them.
                     div()
-                        .text_size(px(40.0 * u))
+                        .when(m.chars().count() > 60, |d| {
+                            d.w(px((w * 0.62).min(1200.0 * u)))
+                                .text_size(px(30.0 * u))
+                                .line_height(px(42.0 * u))
+                        })
+                        .when(m.chars().count() <= 60, |d| d.text_size(px(40.0 * u)))
+                        .text_center()
                         .font_weight(gpui::FontWeight::LIGHT)
                         .child(m.clone()),
                 )
@@ -1391,7 +1436,7 @@ impl LauncherView {
 
         let backdrop = matches!(
             self.overlay,
-            Overlay::Launching { .. } | Overlay::Playing { .. }
+            Overlay::SigningIn { .. } | Overlay::Launching { .. } | Overlay::Playing { .. }
         );
         // Each kind of overlay fades in and settles upward.
         let shown = self.appear(("overlay", std::mem::discriminant(&self.overlay)));

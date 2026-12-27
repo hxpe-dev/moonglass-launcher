@@ -45,7 +45,8 @@ It starts in under a second, and while you play, it does nothing at all.
   catalogs, Switch and retro game databases, or SteamGridDB with a free key.
   Set your own for any game.
 - **Steam extras.** See which friends are in your games and join them,
-  switch Steam accounts, and keep Steam's own playtime.
+  choose which Steam account is playing when you start a game, and keep
+  Steam's own playtime.
 - **Set it up your way.** Posters, banners or squares; each game's colors,
   its art behind everything, or pure black for OLED screens. Interface
   sounds and background music from your own folder.

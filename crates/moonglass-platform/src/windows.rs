@@ -598,6 +598,11 @@ pub fn steam_active_account() -> Option<u32> {
     reg_get_dword(r"Software\Valve\Steam\ActiveProcess", "ActiveUser")
 }
 
+/// Whether Steam has a game running, by its own account.
+pub fn steam_game_running() -> bool {
+    reg_get_dword(r"Software\Valve\Steam", "RunningAppID").is_some_and(|id| id != 0)
+}
+
 /// Runs `steam.exe` with `args`: a running Steam takes the request over.
 pub fn run_steam(args: &[&str]) -> Result<()> {
     let exe = steam_exe().ok_or_else(|| PlatformError::Os("steam.exe was not found".into()))?;
@@ -612,7 +617,12 @@ pub fn run_steam(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The account Steam signs in with when it starts.
+/// The login name Steam signs in with when it starts.
+pub fn steam_auto_login() -> Option<String> {
+    reg_get_string(r"Software\Valve\Steam", "AutoLoginUser").filter(|n| !n.is_empty())
+}
+
+/// Sets the account Steam signs in with when it starts.
 pub fn set_steam_auto_login(account_name: &str) -> Result<()> {
     let key = HSTRING::from(r"Software\Valve\Steam");
     let name = HSTRING::from("AutoLoginUser");

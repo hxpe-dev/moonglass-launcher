@@ -415,9 +415,15 @@ async fn commands(db: &Db, paths: &AppPaths, cmd: &str, rest: &[String]) -> anyh
                     .cloned()
                     .ok_or_else(|| anyhow!("no account {n}"))?;
                 println!("Switching Steam to {}…", account.persona_name);
-                let (result, after) =
-                    tokio::task::spawn_blocking(move || steam_accounts::switch(&root, &account))
-                        .await?;
+                let (result, after) = tokio::task::spawn_blocking(move || {
+                    steam_accounts::switch(
+                        &root,
+                        &account,
+                        steam_accounts::SIGN_IN_TIMEOUT,
+                        &false.into(),
+                    )
+                })
+                .await?;
                 result.map_err(|e| anyhow!(e))?;
                 accounts = after;
             }

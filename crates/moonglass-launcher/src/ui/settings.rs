@@ -72,6 +72,7 @@ pub enum Item {
     /// Microsoft Store).
     Store(Source),
     SteamAccount,
+    AskSteamAccount,
     SteamPlayableOnly,
     SteamFolder,
     SteamIgnored,
@@ -141,6 +142,7 @@ pub fn items(section: Section, emulators: usize) -> Vec<Item> {
             Item::Rescan,
             Item::LibraryInfo,
             Item::SteamAccount,
+            Item::AskSteamAccount,
             Item::SteamPlayableOnly,
             Item::SteamFolder,
             Item::SteamIgnored,
@@ -219,6 +221,7 @@ impl Item {
             Item::StartupAnimation
             | Item::ReducedMotion
             | Item::ShowHidden
+            | Item::AskSteamAccount
             | Item::SteamPlayableOnly
             | Item::Store(_)
             | Item::StartAtLogin
@@ -276,7 +279,8 @@ impl Item {
                 _ => "Show Microsoft Store games",
             },
             Item::SteamAccount => "Steam account",
-            Item::SteamPlayableOnly => "Only Steam games this account can play",
+            Item::AskSteamAccount => "Ask who's playing Steam games",
+            Item::SteamPlayableOnly => "Hide Steam games you can't play",
             Item::SteamFolder => "Steam folder",
             Item::SteamIgnored => "Steam apps that are not games",
             Item::SteamKey => "Steam friends: Web API key",
@@ -506,6 +510,7 @@ impl SettingsState {
             Item::RestoreHold => prefs.restore_hold = prefs.restore_hold.step(delta),
             Item::LaunchTimeout => prefs.launch_timeout = prefs.launch_timeout.step(delta),
             Item::Capture => prefs.capture = prefs.capture.step(delta),
+            Item::AskSteamAccount => prefs.ask_steam_account = !prefs.ask_steam_account,
             Item::SteamPlayableOnly => prefs.steam_playable_only = !prefs.steam_playable_only,
             Item::Store(s) => prefs.set_store_enabled(s, !prefs.store_enabled(s)),
             Item::DismissLauncher => prefs.dismiss_launcher_window = !prefs.dismiss_launcher_window,
@@ -679,6 +684,7 @@ fn value(item: Item, prefs: &Prefs, info: &SettingsInfo) -> String {
         Item::Recent => prefs.recent.label().into(),
         Item::ShowHidden => on_off(prefs.show_hidden).into(),
         Item::SteamAccount => info.steam_account.clone(),
+        Item::AskSteamAccount => on_off(prefs.ask_steam_account).into(),
         Item::SteamPlayableOnly => on_off(prefs.steam_playable_only).into(),
         Item::Store(s) => store_value(s, info),
         Item::DisplayMode => prefs.display_mode.label().into(),
