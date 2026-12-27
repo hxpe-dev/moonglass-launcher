@@ -13,7 +13,7 @@ opens the carousel (or first-time setup on an empty library).
 | Database, logs, single instance, scanners, file watchers | Done |
 | Launch, exit detection, focus return, Now Playing with Stop / Force stop | Done on Windows |
 | Notification when Moonglass cannot come back to the front | Done; Linux untested |
-| Restore hotkey (controller hold, `Ctrl+Alt+Home`), with its buttons and hold time in Settings | Done; the controller hold is untested |
+| Restore hotkey (controller hold, `Ctrl+Alt+Home`), with its buttons and hold time in Settings | Done; the controller hold tried on Windows |
 | Artwork: Steam's cache, Epic's catalog (Windows), GOG's catalog, Microsoft's (Windows), SteamGridDB, Battle.net's box art, Switch and libretro art for emulated games, placeholder | Done |
 | Carousel, ambient lighting (including the motion blur background), card art fitting, startup animation, interface animations | Done |
 | Gamepad, keyboard and mouse, with hints that follow the device; hold Esc / B to exit | Done |
@@ -27,7 +27,7 @@ opens the carousel (or first-time setup on an empty library).
 | Launch options for Steam games | Done; not yet tried with a game |
 | Steam friends in your games, Join, borrowed-game warning (5.6) | Done; not yet tried with a key |
 | Steam account switcher, and the library limited to what the account can play (5.7) | Done on Windows; Linux untested |
-| "Who's playing?" before a Steam game, with several accounts (5.7) | Done; the switch before a game not yet tried with a real Steam restart |
+| "Who's playing?" before a Steam game, with several accounts (5.7) | Done; the switch before a game tried with a real Steam restart on Windows |
 | Steam folder and "not a game" Steam apps in Settings | Done |
 | Programs that are not the game, in Settings | Done |
 | GOG, Battle.net and Microsoft Store games noticed when installed or removed (Windows) | Done; tried with simulated installs |
@@ -37,7 +37,7 @@ opens the carousel (or first-time setup on an empty library).
 | Steam's own playtime for the signed-in account, shown with Moonglass's (5.1) | Done on Windows |
 | Now Playing shows the time, controller battery and total playtime | Done |
 | Quick Menu on Now Playing: save a clip or screenshot through Xbox Game Bar, NVIDIA or AMD (Windows) or gpu-screen-recorder (Linux), the game's own volume, Stop (5.8) | Done on Windows, tried with a game; Linux untested |
-| Updates from GitHub releases, refused without a matching checksum; What's new shown after an update and in Settings (spec 4.5) | Done; What's new not yet seen after a real update |
+| Updates from GitHub releases, refused without a matching checksum; What's new shown after an update and in Settings (spec 4.5) | Done; the update from beta.4 to beta.5 tried on Windows, What's new included |
 | Turning any store off, in Settings → Stores and in first-time setup | Done |
 | Display: fullscreen with a resolution (Windows), borderless window, or a window | Done; resolution change not yet tried on a second display |
 | Library database checked on every start, backed up, repaired from the backup when damaged, closed cleanly; SQLite 3.51.3 (spec 6) | Done on Windows |
