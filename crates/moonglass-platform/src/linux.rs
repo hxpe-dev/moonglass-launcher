@@ -321,11 +321,10 @@ impl Tracked {
             .ok()?
             .flatten()
             .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(|n| n.parse().ok())
-                    .and_then(Pid::from_raw)
-                    .is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(self.pgid))
+                std::fs::read(e.path().join("stat"))
+                    .ok()
+                    .and_then(|stat| process_group(&String::from_utf8_lossy(&stat)))
+                    == Some(self.pgid.as_raw_nonzero().get())
             })
             .map(|e| {
                 std::fs::read_link(e.path().join("exe"))
@@ -1008,9 +1007,24 @@ pub mod hotkey {
     }
 }
 
+/// The process group in the text of `/proc/<pid>/stat`. It is 0 for the
+/// kernel's own processes, which `rustix::process::getpgid` panics on.
+fn process_group(stat: &str) -> Option<i32> {
+    // `pid (name) state parent group …`; the name can hold spaces and brackets.
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(2)?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_groups() {
+        assert_eq!(process_group("2 (kthreadd) S 0 0 0 0 -1"), Some(0));
+        assert_eq!(process_group("71 (a) b (c)) R 1 70 70 0 -1"), Some(70));
+        assert_eq!(process_group(""), None);
+    }
 
     #[test]
     fn registry_values() {

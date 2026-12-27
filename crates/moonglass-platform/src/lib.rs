@@ -1194,9 +1194,18 @@ mod tests {
         assert!(!game.inner.leader_alive(), "the program itself ended");
         assert!(game.is_alive(), "its helper did not");
         assert!(game.is_playing(&ProcessWatcher::new(&[])));
-        // `sleep` may be one program of a bundle (busybox, coreutils).
-        let ignored = ["PING.EXE", "conhost.exe", "sleep", "busybox", "coreutils"];
-        assert!(!game.is_playing(&ProcessWatcher::new(&ignored.map(String::from))));
+        // `sleep` may be one program of a bundle, so ask what it is called.
+        let mut ignored: Vec<String> = game
+            .inner
+            .member_names()
+            .expect("the group can be listed")
+            .iter()
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        assert!(!ignored.is_empty() && ignored.iter().all(|n| !n.is_empty()));
+        // Windows may start this one a moment later.
+        ignored.push("conhost.exe".into());
+        assert!(!game.is_playing(&ProcessWatcher::new(&ignored)));
         game.terminate().unwrap();
     }
 
